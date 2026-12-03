@@ -148,3 +148,14 @@ select { max-width: 300px; }
 .conn .btn.primary { padding: 7px 16px; }
 tr.live td { color: var(--accent); }
 tr.live td.del button { color: var(--accent); text-decoration: underline; }
+
+/* walk detail */
+tr.walk { cursor: pointer; }
+tr.walk:hover td { background: color-mix(in srgb, var(--surface) 60%, transparent); }
+tr.detail td { padding: var(--s3) 0 var(--s4); }
+.speedchart { display: block; width: 100%; height: 90px; background: var(--track); }
+.speedchart .line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.speedchart .grid { stroke: var(--rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 12px; margin: 2px 0 var(--s2); }
+.speeds { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5); font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 14px; }
+.speeds b { color: var(--ink); font-weight: 600; }

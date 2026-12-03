@@ -47,6 +47,13 @@ To also connect on page load **without clicking**, Chrome needs one setting:
 Beltline then finds your treadmill whenever the page is open and the treadmill is on.
 Settings → Treadmill shows which mode is active.
 
+## Walks
+
+Every walk is saved from its first second and updated live, so a refresh or a closed tab never loses it.
+Click a walk to see its **speed chart** and **time at each speed** (time, distance and steps per speed;
+speeds held under 30 s, such as the belt ramping up, are grouped as *Changing speed*). The timeline is a
+sample every 10 s plus one at every speed change.
+
 ## Keep it recording
 
 Beltline records while its page is open, also in a background tab or a minimized window. Closing the page

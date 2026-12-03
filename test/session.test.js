@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
+import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, timeAtSpeed, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
 
 function clock() { let t = 1_700_000_000_000; const now = () => t; now.add = (s) => { t += s * 1000; }; return now; }
 const R = (state, kph, distanceM, steps, kcal, elapsedS) => ({ state, kph, distanceM, steps, kcal, elapsedS });
@@ -146,4 +146,24 @@ test('calibration ignores counter resets and junk', () => {
     const c = new StrideCalibration();
     c.add(2.5, 5, 0); c.add(2.5, 500, 900); c.add(0, 1, 2); c.add(2.5, -1, 2);
     assert.deepEqual(c.list(), []);
+});
+
+test('speed changes are recorded: time, distance and steps per speed', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    let d = 0, st = 0, el = 0;
+    const walk = (kph, seconds, stepsPerS) => {
+        for (let i = 0; i < seconds; i++) { now.add(1); el += 1; d += kph / 3.6; st += stepsPerS; t.update(R('running', kph, d, Math.round(st), 0, el)); }
+    };
+    t.update(R('running', 2, 0, 0, 0, 0));
+    walk(2, 300, 1.2);   // 5 min at 2.0
+    walk(3, 120, 1.5);   // 2 min at 3.0
+    walk(2, 60, 1.2);    // 1 min back at 2.0
+    t.requestEnd();
+    const s = t.update(R('stopped', 0, d, Math.round(st), 0, el));
+    const rows = timeAtSpeed(s);
+    assert.deepEqual(rows.map((r) => [r.kph, r.seconds]), [[2, 360], [3, 120]]);
+    assert.ok(Math.abs(rows[1].distanceM - 100) <= 2);           // 3 km/h × 2 min
+    assert.ok(Math.abs(rows[1].steps - 180) <= 2);
+    assert.ok(Math.abs(rows[0].steps + rows[1].steps - s.steps) <= 2);
+    assert.ok(s.samples.length < 60, `compact timeline (${s.samples.length} samples)`);
 });

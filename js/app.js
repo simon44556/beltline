@@ -1,7 +1,7 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker, StrideCalibration, strideM, STOP_GRACE_S } from './session.js';
+import { SessionTracker, StrideCalibration, strideM, timeAtSpeed, STOP_GRACE_S } from './session.js';
 import * as health from './health.js';
 
 const $ = (id) => document.getElementById(id);
@@ -185,6 +185,7 @@ function sanitizeSession(x) {
         durationS: n(x.durationS ?? x.duration), distanceM: n(x.distanceM), steps: n(x.steps),
         stepsEstimated: !!x.stepsEstimated, kcal: n(x.kcal ?? parseFloat(x.calories)), kcalEstimated: !!x.kcalEstimated,
         avgKph: n(x.avgKph ?? x.avgSpeed), device: String(x.device ?? ''), synced: !!x.synced,
+        samples: Array.isArray(x.samples) ? x.samples.filter((p) => Array.isArray(p) && p.length === 5).map((p) => p.map(n)) : [],
     };
 }
 
@@ -310,7 +311,61 @@ function render() {
     $('today').textContent = todays.length ? `Today: ${nf.format(steps)} steps · ${km.toFixed(2)} km · ${todays.length} walk${todays.length > 1 ? 's' : ''}` : '';
 }
 
+// Detail row: speed over time and time spent at each speed.
+function walkDetail(s) {
+    const tr = document.createElement('tr');
+    tr.className = 'detail';
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    tr.append(td);
+    const pts = s.samples || [];
+    if (pts.length < 2) { td.textContent = 'No speed timeline for this walk (recorded from version 2026-12-03 on).'; return tr; }
+
+    const W = 600, H = 90, tMax = Math.max(1, pts[pts.length - 1][0]);
+    const vMax = Math.max(range().max, ...pts.map((p) => p[1])), vMin = 0;
+    const x = (t) => (t / tMax) * W, y = (v) => H - ((v - vMin) / (vMax - vMin)) * (H - 6) - 3;
+    let d = `M0 ${y(pts[0][1])}`;
+    for (let i = 1; i < pts.length; i++) d += ` H${x(pts[i][0]).toFixed(1)} V${y(pts[i][1]).toFixed(1)}`; // speed holds until the next point
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('class', 'speedchart');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Speed over the walk');
+    for (const v of [2, 4, 6].filter((v) => v <= vMax)) {
+        const g = document.createElementNS(NS, 'line');
+        Object.entries({ x1: 0, x2: W, y1: y(v), y2: y(v), class: 'grid' }).forEach(([k, val]) => g.setAttribute(k, val));
+        svg.append(g);
+    }
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('class', 'line');
+    svg.append(path);
+
+    const axis = document.createElement('div');
+    axis.className = 'axis';
+    axis.append(Object.assign(document.createElement('span'), { textContent: `0:00` }), Object.assign(document.createElement('span'), { textContent: fmtTime(tMax) }));
+
+    const list = document.createElement('div');
+    list.className = 'speeds';
+    // Speeds held under 30 s (the belt ramping up or down) are folded into one line.
+    const all = timeAtSpeed(s), held = all.filter((r) => r.seconds >= 30), brief = all.filter((r) => r.seconds < 30);
+    const rows = held.map((r) => [`${r.kph.toFixed(1)} km/h`, r]);
+    if (brief.length) rows.push(['Changing speed', brief.reduce((a, r) => ({ seconds: a.seconds + r.seconds, distanceM: a.distanceM + r.distanceM, steps: a.steps + r.steps }), { seconds: 0, distanceM: 0, steps: 0 })]);
+    for (const [label, r] of rows) {
+        const row = document.createElement('div');
+        row.append(Object.assign(document.createElement('b'), { textContent: label }),
+            ` ${fmtTime(r.seconds)} · ${(r.distanceM / 1000).toFixed(2)} km · ${s.stepsEstimated ? '≈' : ''}${nf.format(Math.round(r.steps))} steps`);
+        list.append(row);
+    }
+    td.append(svg, axis, list);
+    return tr;
+}
+
 function est() { const s = document.createElement('span'); s.className = 'est'; s.title = 'Estimated from distance and your height'; s.textContent = '≈'; return s; }
+
+let openWalk = null; // id of the walk whose detail is shown
 
 function renderHistory() {
     const body = $('historyBody');
@@ -334,15 +389,23 @@ function renderHistory() {
             });
             cell(save, 'del');
             tr.className = 'live';
-            body.append(tr);
+            addRow(tr, s);
             return;
         }
         cell(s.synced ? 'Synced' : 'Waiting', s.synced ? 'synced' : 'waiting');
         const del = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Delete this walk' });
         del.addEventListener('click', () => { if (confirm('Delete this walk?')) { sessions = sessions.filter((x) => x !== s); persistSessions(); } });
         cell(del, 'del');
-        body.append(tr);
+        addRow(tr, s);
     });
+
+    function addRow(tr, s) {
+        tr.classList.add('walk');
+        tr.title = 'Show speeds for this walk';
+        tr.addEventListener('click', (e) => { if (e.target.closest('button')) return; openWalk = openWalk === s.id ? null : s.id; renderHistory(); });
+        body.append(tr);
+        if (openWalk === s.id) body.append(walkDetail(s));
+    }
     $('syncBtn').hidden = !sessions.some((s) => !s.synced && !s.inProgress);
     render();
 }

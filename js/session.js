@@ -9,6 +9,7 @@ export const PAUSE_TIMEOUT_S = 20 * 60;
 // Unless the user pressed Stop in Beltline, keep the walk open this long so a restart continues it.
 export const STOP_GRACE_S = 3 * 60;
 export const MIN_WALK_S = 15;
+export const SAMPLE_EVERY_S = 10;   // speed timeline: one sample per 10 s of walking, plus one at each speed change
 
 /**
  * Step length (m) at a walking speed. The 0.415 × height rule holds for a normal pace (~5 km/h);
@@ -103,8 +104,10 @@ export class SessionTracker {
             this.s = {
                 startedAt: rejoin ? t - reading.elapsedS * 1000 : t, lastAt: t, device: deviceName,
                 distanceM: 0, devSteps: 0, estSteps: 0, devKcal: 0, estKcal: 0, movingS: 0, pausedAt: null, stoppedAt: null,
+                samples: [], // speed timeline: [movingS, kph, distanceM, devSteps, estSteps]
             };
             this.prev = rejoin ? { distanceM: 0, steps: 0, kcal: 0, elapsedS: 0 } : reading;
+            sample(this.s, reading.kph); // timeline starts at 0:00
             if (!rejoin) return null;
         }
 
@@ -130,6 +133,7 @@ export class SessionTracker {
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
             s.pausedAt = null;
             s.stoppedAt = null;
+            sample(s, reading.kph);
         } else if (reading.state !== 'starting' && s.pausedAt == null) {
             s.pausedAt = t;                    // paused or stopped: the clock stops here
         }
@@ -176,6 +180,37 @@ export class SessionTracker {
     restore(data) { if (data?.s) { this.s = data.s; this.prev = data.prev; this.endRequested = !!data.endRequested; } }
 }
 
+/** Add a timeline point when the speed changed or SAMPLE_EVERY_S of walking passed. */
+function sample(s, kph) {
+    const samples = (s.samples ??= []);
+    const v = Math.round((kph || 0) * 10) / 10;
+    const last = samples[samples.length - 1];
+    if (last && Math.abs(last[1] - v) < 0.05 && s.movingS - last[0] < SAMPLE_EVERY_S) return;
+    samples.push([Math.round(s.movingS), v, Math.round(s.distanceM), s.devSteps, Math.round(s.estSteps || 0)]);
+}
+
+/**
+ * Time, distance and steps per speed, from a walk's timeline. Each sample's speed holds until the next sample.
+ * Returns [{ kph, seconds, distanceM, steps }] sorted by speed.
+ */
+export function timeAtSpeed(walk) {
+    const pts = walk?.samples || [];
+    if (pts.length < 2) return [];
+    const useDevice = !walk.stepsEstimated;
+    const by = new Map();
+    for (let i = 0; i < pts.length - 1; i++) {
+        const [t0, kph, d0, sd0, se0] = pts[i], [t1, , d1, sd1, se1] = pts[i + 1];
+        if (!(kph > 0) || t1 <= t0) continue;
+        const k = kph.toFixed(1);
+        const row = by.get(k) || { kph, seconds: 0, distanceM: 0, steps: 0 };
+        row.seconds += t1 - t0;
+        row.distanceM += Math.max(0, d1 - d0);
+        row.steps += Math.max(0, useDevice ? sd1 - sd0 : se1 - se0);
+        by.set(k, row);
+    }
+    return [...by.values()].sort((a, b) => a.kph - b.kph);
+}
+
 function summarize(s, endAt, profile) {
     const mode = profile.stepSource || 'auto';
     // Older saved walks have no estSteps: fall back to distance at normal pace.
@@ -194,6 +229,10 @@ function summarize(s, endAt, profile) {
         kcalEstimated: !(s.devKcal > 0),
         avgKph: durationS > 0 ? +(s.distanceM / durationS * 3.6).toFixed(2) : 0,
         device: s.device,
+        // timeline plus a closing point with the final totals, so the last speed segment counts
+        samples: (s.samples || []).concat(s.samples?.length
+            ? [[durationS, s.samples[s.samples.length - 1][1], Math.round(s.distanceM), s.devSteps, Math.round(s.estSteps || 0)]]
+            : []),
         synced: false,
     };
 }
