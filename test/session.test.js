@@ -231,3 +231,53 @@ test('repairs an estimated walk that missed part of its distance', () => {
     const fine = { durationS: 1620, distanceM: 1070, steps: 2050, avgKph: 2.38, stepsEstimated: true };
     assert.equal(repairSteps(fine, { heightCm: 195 }), false);
 });
+
+// --- review findings ---
+function walkFor(t, now, { from = 0, seconds, kph = 2.4, el0 = 0, d0 = 0 }) {
+    let el = el0, d = d0;
+    for (let i = 0; i < seconds; i++) { now.add(1); el += 1; d += kph / 3.6; t.update(R('running', kph, Math.round(d), 0, 0, el)); }
+    return { el, d };
+}
+
+test('one zero packet (distance and time) does not double the walk', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 2.4, 0, 0, 0, 0));
+    const { el, d } = walkFor(t, now, { seconds: 600 });
+    now.add(1); t.update(R('running', 2.4, 0, 0, 0, 0));               // glitch
+    walkFor(t, now, { seconds: 60, el0: el + 1, d0: d + 0.67 });
+    const s = t.live(DEVICE);
+    assert.ok(Math.abs(s.distanceM - 440) <= 3, `distance ${s.distanceM}`);
+    assert.ok(Math.abs(s.durationS - 661) <= 2, `time ${s.durationS}`);
+});
+
+test('distance glitching to 45% for one packet is ignored', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 2.4, 0, 0, 0, 0));
+    const { el, d } = walkFor(t, now, { seconds: 600 });
+    now.add(1); t.update(R('running', 2.4, Math.round(d * 0.45), 0, 0, el + 1));
+    walkFor(t, now, { seconds: 30, el0: el + 1, d0: d + 0.67 });
+    assert.ok(Math.abs(t.live(DEVICE).distanceM - 420) <= 3, `distance ${t.live(DEVICE).distanceM}`);
+});
+
+test('a real restart above half the old value is still counted', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 3, 0, 0, 0, 0));
+    for (let i = 1; i <= 100; i++) { now.add(1); t.update(R('running', 3, i * 10, 0, 0, i)); }   // 1000 m
+    // treadmill restarts its counters and has already counted 600 m when Beltline sees it again
+    now.add(1); t.update(R('running', 3, 600, 0, 0, 720));
+    now.add(1); t.update(R('running', 3, 601, 0, 0, 721));
+    now.add(1); t.update(R('running', 3, 602, 0, 0, 722));
+    assert.ok(Math.abs(t.live(DEVICE).distanceM - 1602) <= 2, `distance ${t.live(DEVICE).distanceM}`);
+});
+
+test('after a reload with no open walk, resuming on the same counters is not counted twice', () => {
+    const now = clock(), a = new SessionTracker({ now });
+    a.update(R('running', 3, 0, 0, 0, 0));
+    now.add(600); a.update(R('running', 3, 500, 0, 0, 600));
+    a.update(R('paused', 0, 500, 0, 0, 600));
+    now.add(PAUSE_TIMEOUT_S + 5); assert.ok(a.tick());                  // walk closed by the pause timeout
+    const b = new SessionTracker({ now }); b.restore(JSON.parse(JSON.stringify(a.toJSON())));
+    now.add(5); b.update(R('running', 3, 500, 0, 0, 600));               // resume on the same counters
+    now.add(60); b.update(R('running', 3, 550, 0, 0, 660));
+    assert.equal(b.live(DEVICE).distanceM, 50);
+});

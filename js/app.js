@@ -1,14 +1,17 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker, strideM, strideFor, calibrationFactor, timeAtSpeed, repairSteps, STOP_GRACE_S } from './session.js';
+import { SessionTracker, strideM, strideFor, calibrationFactor, timeAtSpeed, repairSteps, STOP_GRACE_S, PAUSE_TIMEOUT_S } from './session.js';
 import * as health from './health.js';
 import { PROGRAMS, buildPlan, planAt } from './programs.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+    set(k, v) {
+        try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+        catch { if (!store.warned) { store.warned = true; setTimeout(() => notice('Browser storage is full: new data is not being saved. Export your walks and delete old ones.'), 0); } return false; }
+    },
 };
 
 // ---------- state ----------
@@ -21,6 +24,8 @@ let reading = null;
 let target = store.get('beltline.target', 2.0);
 let lastUserSpeedAt = 0;
 let startPending = null; // { kph, at, sentAt }: speed to reach after Start
+let knownDevice = store.get('beltline.deviceName', null);
+let renderedSig = '';      // which rows the walks table currently shows
 let dropTimer = null;
 const packets = [];
 let openWalk = null; // id of the walk whose detail is shown
@@ -50,7 +55,7 @@ function setTarget(kph, send = true) {
 
 // ---------- Bluetooth events ----------
 tm.addEventListener('state', (e) => {
-    if (e.detail.state === 'connected') store.set('beltline.deviceName', tm.name);
+    if (e.detail.state === 'connected') { knownDevice = tm.name; store.set('beltline.deviceName', tm.name); }
     render(); renderSettings(); if (!program) renderProgramBar();
 });
 tm.addEventListener('reading', (e) => {
@@ -81,6 +86,7 @@ tm.addEventListener('drop', () => {
     render();
 });
 tm.addEventListener('raw', (e) => logPacket('←', e.detail.bytes));
+tm.addEventListener('error', (e) => notice(e.detail.message));
 tm.addEventListener('sent', (e) => { if (e.detail.bytes.length > 5) logPacket('→', e.detail.bytes); }); // skip heartbeats
 
 function logPacket(dir, bytes) {
@@ -96,7 +102,7 @@ $('connectBtn').addEventListener('click', async () => {
     try { await tm.pick(); } catch (err) { if (err.name !== 'NotFoundError') notice(`Could not connect: ${err.message}`); }
 });
 $('startBtn').addEventListener('click', () => {
-    if (reading?.state === 'running') tm.command('pause');
+    if (reading?.state === 'running') { startPending = null; tm.command('pause'); }
     else startBelt(target);
 });
 
@@ -107,6 +113,7 @@ function startBelt(kph) {
     tm.command('start', kph);
 }
 $('stopBtn').addEventListener('click', () => {
+    startPending = null;
     tm.command('stop');
     walkStep(() => tracker.requestEnd()); // a Stop pressed here really ends the walk
 });
@@ -136,20 +143,25 @@ function walkStep(fn) {
     if (done) closeRecord(done.id, done);
     else if (before && !tracker.active) closeRecord(before, null); // ended but too short to keep
     else saveLive();
-    store.set('beltline.live', tracker.toJSON());
+    store.set('beltline.live', tracker.toJSON()); // small: the live walk only
     if (done || (before && !tracker.active)) endProgram(null);
     else runProgram();
-    renderHistory();
+    // Rebuild the walks table only when its rows change; otherwise update the live row in place
+    // (rebuilding twice a second would swallow clicks on its buttons).
+    if (historySig() !== renderedSig) renderHistory(); else updateLiveRow();
     return done;
 }
 
+// The full history is written at most every 30 s while walking; the live walk itself is saved on every
+// reading under 'beltline.live' and rebuilt into the list on load, so nothing is lost in between.
+let sessionsWrittenAt = 0;
 function saveLive() {
     const live = tracker.live(profile);
     if (!live) return;
     const rec = { ...live, inProgress: true };
     const i = sessions.findIndex((x) => x.id === rec.id);
     if (i >= 0) sessions[i] = rec; else sessions.unshift(rec);
-    store.set('beltline.sessions', sessions);
+    if (i < 0 || Date.now() - sessionsWrittenAt > 30000) { sessionsWrittenAt = Date.now(); store.set('beltline.sessions', sessions); }
 }
 
 function closeRecord(id, done) {
@@ -160,7 +172,9 @@ function closeRecord(id, done) {
 }
 function persistSessions() { store.set('beltline.sessions', sessions); renderHistory(); }
 
-async function syncHealth(ask) {
+let syncing = Promise.resolve();
+function syncHealth(ask) { syncing = syncing.then(() => syncHealthNow(ask)); return syncing; } // one sync at a time
+async function syncHealthNow(ask) {
     if (!health.supported) return;
     try {
         const r = await health.syncSessions(sessions.filter((x) => !x.inProgress), { ask, markSynced: (id) => { const s = sessions.find((x) => x.id === id); if (s) s.synced = true; } });
@@ -177,7 +191,7 @@ $('syncBtn').addEventListener('click', async () => {
 $('healthPick').addEventListener('click', async () => {
     try { await health.chooseFolder(); await syncHealth(true); } catch (err) { if (err.name !== 'AbortError') notice(err.message); }
 });
-$('healthClear').addEventListener('click', async () => { await health.clearFolder(); renderSettings(); renderHistory(); });
+$('healthClear').addEventListener('click', async () => { try { await health.clearFolder(); } catch {} renderSettings(); renderHistory(); });
 
 $('exportBtn').addEventListener('click', () => {
     const a = Object.assign(document.createElement('a'), {
@@ -250,7 +264,7 @@ $('settings').addEventListener('close', () => {
     render();
 });
 $('forgetBtn').addEventListener('click', async () => { await tm.disconnect({ forget: true }); renderSettings(); });
-$('copyPackets').addEventListener('click', () => navigator.clipboard.writeText(packets.join('\n')));
+$('copyPackets').addEventListener('click', () => navigator.clipboard.writeText(packets.join('\n')).catch(() => notice('Could not copy: select the text and copy it by hand.')));
 
 async function renderSettings() {
     $('autoHint').textContent = !Treadmill.available ? 'This browser has no Web Bluetooth. Use Chrome or Edge.'
@@ -291,7 +305,7 @@ function render() {
     $('speedNow').textContent = connected && reading?.kph != null ? reading.kph.toFixed(1) : '0.0';
     $('runState').textContent = { running: 'Running', paused: 'Paused', stopped: 'Stopped', starting: 'Starting…', idle: 'Ready', off: 'Idle' }[run] || run;
     if (tracker.active && run !== 'running') $('runState').textContent += ' · walk kept open, start again to continue';
-    const known = store.get('beltline.deviceName', null);
+    const known = knownDevice;
     $('connectBig').textContent = known ? `Reconnect to ${known}` : 'Connect treadmill';
     $('targetText').textContent = target.toFixed(1);
 
@@ -490,7 +504,29 @@ function walkDetail(s) {
 function est() { const s = document.createElement('span'); s.className = 'est'; s.title = 'Estimated from distance and your height'; s.textContent = '≈'; return s; }
 
 
+function historySig() {
+    return sessions.map((x) => `${x.id}${x.inProgress ? 'p' : ''}${x.synced ? 's' : ''}`).join('|') + `#${openWalk}`;
+}
+
+/** Update the in-progress row's numbers (and its open detail) without rebuilding the table. */
+function updateLiveRow() {
+    const tr = document.querySelector('#historyBody tr.live');
+    const s = sessions.find((x) => x.inProgress);
+    if (!tr || !s) return renderHistory();
+    const c = tr.children;
+    c[1].textContent = fmtTime(s.durationS);
+    c[2].textContent = `${(s.distanceM / 1000).toFixed(2)} km`;
+    c[3].replaceChildren(...(s.stepsEstimated ? [est(), nf.format(s.steps)] : [nf.format(s.steps)]));
+    c[4].textContent = nf.format(s.kcal);
+    const save = tr.querySelector('.save-now');
+    if (save) save.hidden = reading?.state === 'running';
+    if (openWalk === s.id && tr.nextElementSibling?.classList.contains('detail')) tr.nextElementSibling.replaceWith(walkDetail(s));
+    renderLiveChart();
+    render();
+}
+
 function renderHistory() {
+    renderedSig = historySig();
     const body = $('historyBody');
     body.replaceChildren();
     const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -505,7 +541,8 @@ function renderHistory() {
         cell(nf.format(s.kcal));
         if (s.inProgress) {
             cell('In progress', 'waiting');
-            const save = Object.assign(document.createElement('button'), { textContent: 'Save now', title: 'End this walk and save it' });
+            const save = Object.assign(document.createElement('button'), { textContent: 'Save now', title: 'End this walk and save it', className: 'save-now' });
+            save.hidden = reading?.state === 'running'; // while walking, Stop ends the walk
             save.addEventListener('click', () => {
                 if (!tracker.active || tracker.live(profile)?.id !== s.id) { closeRecord(s.id, { ...s, inProgress: false }); return renderHistory(); }
                 if (!walkStep(() => tracker.finish(profile))) notice('Walk too short to keep (under 15 s).');
@@ -574,20 +611,27 @@ function notice(msg) {
 }
 
 // ---------- start ----------
-// Repair walks inflated by the old step-counter bug (counter dips were counted as restarts).
-{
+// One-time repair of walks recorded by older versions (inflated or missing steps). Runs once, and never
+// touches walks already sent to Health.
+if (!store.get('beltline.repairedV1', false)) {
     let fixed = 0;
     if (tracker.s && repairSteps(tracker.s, profile)) fixed++;
-    for (const x of sessions) if (!x.inProgress && repairSteps(x, profile)) fixed++;
+    for (const x of sessions) if (!x.inProgress && !x.synced && repairSteps(x, profile)) fixed++;
     if (fixed) {
         store.set('beltline.live', tracker.toJSON());
         if (tracker.active) saveLive();
         store.set('beltline.sessions', sessions);
         setTimeout(() => notice(`Recalculated the steps of ${fixed} walk${fixed > 1 ? 's' : ''} from distance and speed (recorded by an older version).`), 500);
     }
+    store.set('beltline.repairedV1', true);
 }
 // A walk left open by a closed/reloaded page and too old to continue: save it now (after setup, so render works).
-if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) walkStep(() => tracker.finish(profile));
+if (tracker.active) {
+    const paused = tracker.s.pausedAt != null && tracker.s.stoppedAt == null;
+    const limit = (paused ? PAUSE_TIMEOUT_S : STOP_GRACE_S) * 1000;
+    if (Date.now() - tracker.s.lastAt > limit) walkStep(() => tracker.finish(profile));
+    else saveLive(); // bring the in-progress record up to date from the saved live state
+}
 // A record left "in progress" that the tracker no longer knows (lost state): keep it as a finished walk.
 const liveId = tracker.live(profile)?.id;
 for (const x of sessions) if (x.inProgress && x.id !== liveId) x.inProgress = false;

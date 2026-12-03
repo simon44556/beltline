@@ -46,3 +46,10 @@ test('control point commands', () => {
     assert.deepEqual([...ftms.stop()], [0x08, 0x01]);
     assert.deepEqual(ftms.start(3.0).map((b) => [...b]), [[0x07], [0x02, 0x2c, 0x01]]);
 });
+
+test('continuation packet (More Data, no speed) keeps the last state', () => {
+    const flags = 1 | (1 << 2);                     // more data, distance only
+    const r = parseTreadmillData(Uint8Array.of(flags & 0xff, flags >> 8, 0x10, 0x00, 0x00));
+    assert.equal(r.state, null);
+    assert.equal(r.distanceM, 16);
+});

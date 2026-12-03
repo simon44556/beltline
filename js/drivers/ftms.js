@@ -85,8 +85,8 @@ export function parseTreadmillData(bytes, machineState = null) {
     // A packet with "More Data" set and no speed is a continuation: keep the last known state.
     const kph = r.kph ?? 0;
     r.state = machineState === 'paused' || machineState === 'stopped' ? machineState
+        : r.kph === null ? null            // continuation packet: keep the last known state (merged in ble.js)
         : kph > 0 ? 'running'
-        : r.kph === null ? 'running'
         : (r.elapsedS ?? 0) > 0 ? 'paused' : 'stopped';
     if (r.kph === null) delete r.kph;
     return r;

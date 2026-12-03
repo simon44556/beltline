@@ -1,7 +1,7 @@
 // PitPat protocol (walking pads that use the PitPat app). BLE service 0xFBA0.
 // Reverse-engineered by KeiranY/PitPat-WebBT (public domain).
 //
-// The treadmill sends a status notification about once a second. The app must answer every
+// The treadmill sends status notifications about twice a second. The app must answer every
 // notification with either a queued command or a heartbeat, so commands are queued (`queued: true`).
 
 const svc = (n) => `0000${n}-0000-1000-8000-00805f9b34fb`;

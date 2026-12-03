@@ -167,3 +167,27 @@ tr.detail td { padding: var(--s3) 0 var(--s4); }
 #programBar select { padding: 5px 6px; }
 .program-status { color: var(--ink-2); font-size: 14px; }
 .program-status b { color: var(--accent); }
+
+/* narrow screens */
+.wordmark { white-space: nowrap; }
+.history-head { flex-wrap: wrap; gap: var(--s2); }
+@media (max-width: 600px) {
+    .bar { gap: var(--s2); }
+    .wordmark { font-size: 22px; }
+    .wordmark::after { width: 14px; }
+    .conn { min-width: 0; }
+    .conn #connText { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .history-head h2 { flex-basis: 100%; }
+    table { font-size: 13px; }
+    td, th { padding-right: 6px; }
+}
+/* fieldsets default to min-width: min-content, which pushed the settings dialog off-screen on phones */
+fieldset { min-width: 0; }
+dialog { max-height: calc(100vh - 32px); overflow: auto; }
+@media (max-width: 600px) {
+    .settings { padding: var(--s4); }
+    label { flex-wrap: wrap; }
+    select { max-width: 100%; }
+}
+.settings, fieldset { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 600px) { #sSteps { width: 100%; } }

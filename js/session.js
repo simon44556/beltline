@@ -91,27 +91,37 @@ export class SessionTracker {
 
         const s = this.s, p = this.prev || reading;
         const dt = Math.max(0, (t - s.lastAt) / 1000);
-        // Treadmill counters are noisy: they can dip for one packet, glitch upwards, or restart from zero.
-        // Rules: a drop to below half the previous value is a restart (count from zero); a smaller dip is
-        // ignored (keep the highest value); a rise faster than physically possible is ignored, unless the
-        // new level holds for 3 readings.
+        // Treadmill counters are noisy: a value can dip or glitch for one packet, or the counter really
+        // restarts (treadmill stopped, reconnect). A clear drop is never trusted on its own: it is held as a
+        // candidate and decided by the next packet. If that packet continues from the low value (allowing for
+        // the distance the current speed covers in between), it was a restart and counting goes on from zero;
+        // if it continues from the old value, it was a glitch and is ignored. Small dips are ignored.
+        // Rises faster than physically possible are ignored unless the new level holds for 3 readings.
         const dElapsedDev = reading.elapsedS != null && p.elapsedS != null && reading.elapsedS >= p.elapsedS ? reading.elapsedS - p.elapsedS : 0;
         const span = Math.max(dt, Math.min(dElapsedDev, dt + 3600)) + 2;   // seconds the change may cover
         const MAX_RATE = { distanceM: 20 / 3.6, steps: 4, kcal: 1, elapsedS: 1.5 };
+        const mps = (reading.kph ?? p.kph ?? 0) / 3.6;
+        const RATE = { distanceM: mps, steps: mps * 2, kcal: 0.02, elapsedS: reading.state === 'running' ? 1 : 0 };
         const next = { ...reading };
-        const resets = {};
         this.glitch ??= {};
+        this.pend ??= {};
         const delta = (k) => {
             const a = p[k], b = reading[k];
             if (b == null) { next[k] = a; return 0; }
             if (a == null) return b;
-            if (b < a * 0.5 && a - b > 1) { resets[k] = true; this.glitch[k] = 0; return b; }  // restart
-            if (b <= a) { next[k] = a; return 0; }                                             // dip or same
+            const cand = this.pend[k];
+            if (cand) {
+                delete this.pend[k];
+                const grow = RATE[k] * Math.max(0, (t - cand.at) / 1000);
+                if (Math.abs(b - (cand.c + grow)) < Math.abs(b - (a + grow))) return b;   // restart confirmed
+            }
+            if (b < a * 0.8 && a - b > 2) { this.pend[k] = { c: b, at: t }; next[k] = a; return 0; } // drop: wait
+            if (b <= a) { next[k] = a; return 0; }                                                  // dip or same
             const d = b - a;
             if (d > MAX_RATE[k] * span + (k === 'elapsedS' ? 5 : 2)) {
                 this.glitch[k] = (this.glitch[k] || 0) + 1;
-                if (this.glitch[k] < 3) { next[k] = a; return 0; }                             // implausible jump
-                this.glitch[k] = 0; resets[k] = true; return 0;                                // new level holds: rebase
+                if (this.glitch[k] < 3) { next[k] = a; return 0; }                                  // implausible jump
+                this.glitch[k] = 0; return 0;                                                       // new level holds: rebase
             }
             this.glitch[k] = 0;
             return d;
@@ -171,12 +181,18 @@ export class SessionTracker {
         const out = summarize(this.s, this.s.pausedAt ?? this.s.lastAt, profile);
         this.s = null;
         this.endRequested = false;
+        this.pend = {};
         // keep prev: a 'running' reading right after this is a new walk, not a rejoin
         return out.durationS >= MIN_WALK_S || out.distanceM >= 20 ? out : null; // ignore accidental starts
     }
 
-    toJSON() { return { s: this.s, prev: this.prev, endRequested: this.endRequested }; }
-    restore(data) { if (data?.s) { this.s = data.s; this.prev = data.prev; this.endRequested = !!data.endRequested; } }
+    toJSON() { return { s: this.s, prev: this.prev, endRequested: this.endRequested, savedAt: this.now() }; }
+    restore(data) {
+        if (data?.s) { this.s = data.s; this.prev = data.prev; this.endRequested = !!data.endRequested; return; }
+        // No open walk: still keep the last reading if recent, so resuming on the same treadmill counters
+        // is not mistaken for joining a walk in progress (which would count those totals again).
+        if (data?.prev && data.savedAt && this.now() - data.savedAt < 3600 * 1000) this.prev = data.prev;
+    }
 }
 
 /** Add a timeline point when the speed changed or SAMPLE_EVERY_S of walking passed. */

@@ -23,6 +23,10 @@ export class Treadmill extends EventTarget {
         this.userClosed = false;
         this.retryTimer = null;
         this.retryDelay = 3000;
+        this.watching = null;
+        this.connecting = null;
+        this.pendingKind = null;
+        this.onValue = (e) => this.onNotify(e.target.value);
     }
 
     static get available() { return !!navigator.bluetooth; }
@@ -60,11 +64,12 @@ export class Treadmill extends EventTarget {
         this.adopt(device);
         this.setState('searching');
         if (typeof device.watchAdvertisements === 'function') {
+            this.stopWatching();
             const onAd = () => {
-                device.removeEventListener('advertisementreceived', onAd);
-                device.unwatchAdvertisements?.();
+                this.stopWatching();
                 this.connect(device).catch(() => this.scheduleRetry());
             };
+            this.watching = { device, onAd };
             device.addEventListener('advertisementreceived', onAd);
             device.watchAdvertisements().catch(() => this.scheduleRetry(0));
         } else {
@@ -84,16 +89,33 @@ export class Treadmill extends EventTarget {
         }, delay);
     }
 
+    stopWatching() {
+        if (!this.watching) return;
+        const { device, onAd } = this.watching;
+        device.removeEventListener('advertisementreceived', onAd);
+        device.unwatchAdvertisements?.().catch?.(() => {});
+        this.watching = null;
+    }
+
     adopt(device) {
         if (this.device === device) return;
         this.device = device;
         device.addEventListener('gattserverdisconnected', () => this.onDrop());
     }
 
-    async connect(device) {
+    /** One connect at a time; gives up if the user pressed Disconnect meanwhile. */
+    connect(device) {
+        if (this.connecting) return this.connecting;
+        this.connecting = this.doConnect(device).finally(() => { this.connecting = null; });
+        return this.connecting;
+    }
+
+    async doConnect(device) {
+        if (this.userClosed) throw new Error('Disconnected by user');
         this.adopt(device);
         this.setState('connecting');
         const server = await withTimeout(device.gatt.connect(), CONNECT_TIMEOUT_MS);
+        if (this.userClosed) { device.gatt.disconnect(); throw new Error('Disconnected by user'); }
         let service = null;
         for (const d of this.drivers) {
             try { service = await server.getPrimaryService(d.service); this.driver = d; break; } catch {}
@@ -101,8 +123,10 @@ export class Treadmill extends EventTarget {
         if (!service) { device.gatt.disconnect(); throw new Error('No supported treadmill service found on this device'); }
 
         this.writeChar = await service.getCharacteristic(this.driver.writeChar);
+        this.notifyChar?.removeEventListener('characteristicvaluechanged', this.onValue); // Chrome may reuse the object
         this.notifyChar = await service.getCharacteristic(this.driver.notifyChar);
-        this.notifyChar.addEventListener('characteristicvaluechanged', (e) => this.onNotify(e.target.value));
+        this.notifyChar.removeEventListener('characteristicvaluechanged', this.onValue);
+        this.notifyChar.addEventListener('characteristicvaluechanged', this.onValue);
         await this.notifyChar.startNotifications();
         if (this.driver.setup) await this.driver.setup(service, (b) => this.write(b), (e) => this.emit('machine', e));
         this.pending = [];
@@ -115,6 +139,7 @@ export class Treadmill extends EventTarget {
     async disconnect({ forget = false } = {}) {
         this.userClosed = true;
         clearTimeout(this.retryTimer);
+        this.stopWatching();
         const d = this.device;
         if (d?.gatt.connected) d.gatt.disconnect();
         if (forget && d) {
@@ -140,7 +165,9 @@ export class Treadmill extends EventTarget {
         if (reading) { this.last = reading; this.emit('reading', reading); }
         // Queued protocols (PitPat) expect an answer to every status packet.
         if (this.driver.queued && reading) {
-            this.write(this.pending.shift() || this.driver.heartbeat).catch(() => {});
+            const next = this.pending.shift();
+            if (!this.pending.length) this.pendingKind = null;
+            this.write(next || this.driver.heartbeat).catch(() => {});
         }
     }
 
@@ -150,8 +177,15 @@ export class Treadmill extends EventTarget {
         const bytes = this.driver[name](...args, this.profile());
         if (!bytes) return;
         const list = Array.isArray(bytes) ? bytes : [bytes];
-        if (this.driver.queued) { this.pending = list; return; } // latest command wins
-        return list.reduce((p, b) => p.then(() => this.write(b)), Promise.resolve());
+        if (this.driver.queued) {
+            // Latest command wins, except that a speed change never replaces a queued pause or stop.
+            if (name === 'setSpeed' && (this.pendingKind === 'pause' || this.pendingKind === 'stop')) return;
+            this.pending = list;
+            this.pendingKind = name;
+            return;
+        }
+        return list.reduce((p, b) => p.then(() => this.write(b)), Promise.resolve())
+            .catch((err) => this.emit('error', { message: `Command failed: ${err.message}` }));
     }
 
     async write(bytes) {
