@@ -5,6 +5,10 @@
 // (on stop, on reconnect), so totals are built from positive deltas, never from raw values.
 
 export const PAUSE_TIMEOUT_S = 20 * 60;
+// The treadmill reports "stopped" also when it lost the app (page refresh, Bluetooth drop-out).
+// Unless the user pressed Stop in Beltline, keep the walk open this long so a restart continues it.
+export const STOP_GRACE_S = 3 * 60;
+export const MIN_WALK_S = 15;
 
 /** Walking stride from height (common pedometer rule of thumb: 0.415 × height). */
 export function strideM(heightCm) {
@@ -29,6 +33,7 @@ export class SessionTracker {
         this.now = now;
         this.s = null;     // active session accumulator
         this.prev = null;  // previous reading
+        this.endRequested = false; // user pressed Stop: end on the next non-running reading
     }
 
     get active() { return !!this.s; }
@@ -40,13 +45,16 @@ export class SessionTracker {
     update(reading, profile = {}, deviceName = '') {
         const t = this.now();
         if (!this.s) {
-            if (reading.state !== 'running') { this.prev = reading; return null; }
+            if (reading.state !== 'running') { this.prev = reading; this.endRequested = false; return null; }
+            // Joining a walk already in progress (page opened or reloaded mid-walk): the treadmill's
+            // own counters belong to this walk, so count from zero instead of from this reading.
+            const rejoin = this.prev == null && (reading.elapsedS ?? 0) > 5;
             this.s = {
-                startedAt: t, lastAt: t, device: deviceName,
-                distanceM: 0, devSteps: 0, devKcal: 0, estKcal: 0, movingS: 0, pausedAt: null,
+                startedAt: rejoin ? t - reading.elapsedS * 1000 : t, lastAt: t, device: deviceName,
+                distanceM: 0, devSteps: 0, devKcal: 0, estKcal: 0, movingS: 0, pausedAt: null, stoppedAt: null,
             };
-            this.prev = reading; // counters before the start are not ours
-            return null;
+            this.prev = rejoin ? { distanceM: 0, steps: 0, kcal: 0, elapsedS: 0 } : reading;
+            if (!rejoin) return null;
         }
 
         const s = this.s, p = this.prev || reading;
@@ -64,19 +72,32 @@ export class SessionTracker {
             s.movingS += reading.elapsedS != null && p.elapsedS != null ? delta('elapsedS') : dt;
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
             s.pausedAt = null;
-        } else if (reading.state === 'paused' && s.pausedAt == null) {
-            s.pausedAt = t;
+            s.stoppedAt = null;
+        } else if (reading.state !== 'starting' && s.pausedAt == null) {
+            s.pausedAt = t;                    // paused or stopped: the clock stops here
         }
         s.lastAt = t;
         this.prev = reading;
 
-        if (reading.state === 'stopped' || reading.state === 'idle') return this.finish();
+        const stopped = reading.state === 'stopped' || reading.state === 'idle';
+        if (stopped && this.endRequested) return this.finish();
+        if (stopped && s.stoppedAt == null) s.stoppedAt = t;
         return null;
     }
 
-    /** Call every few seconds: ends a session paused for too long. */
+    /** The user pressed Stop: end the walk as soon as the belt is no longer running. */
+    requestEnd() {
+        this.endRequested = true;
+        if (this.s && this.prev && this.prev.state !== 'running') return this.finish();
+        return null;
+    }
+
+    /** Call every few seconds: ends a walk stopped for STOP_GRACE_S or paused for PAUSE_TIMEOUT_S. */
     tick() {
-        if (this.s?.pausedAt != null && (this.now() - this.s.pausedAt) / 1000 > PAUSE_TIMEOUT_S) return this.finish();
+        const s = this.s, t = this.now();
+        if (!s) return null;
+        if (s.stoppedAt != null && (t - s.stoppedAt) / 1000 > STOP_GRACE_S) return this.finish();
+        if (s.pausedAt != null && (t - s.pausedAt) / 1000 > PAUSE_TIMEOUT_S) return this.finish();
         return null;
     }
 
@@ -89,12 +110,13 @@ export class SessionTracker {
         if (!this.s) return null;
         const out = summarize(this.s, this.s.pausedAt ?? this.s.lastAt, profile);
         this.s = null;
-        this.prev = null;
-        return out.durationS >= 30 || out.distanceM >= 20 ? out : null; // ignore accidental starts
+        this.endRequested = false;
+        // keep prev: a 'running' reading right after this is a new walk, not a rejoin
+        return out.durationS >= MIN_WALK_S || out.distanceM >= 20 ? out : null; // ignore accidental starts
     }
 
-    toJSON() { return { s: this.s, prev: this.prev }; }
-    restore(data) { if (data?.s) { this.s = data.s; this.prev = data.prev; } }
+    toJSON() { return { s: this.s, prev: this.prev, endRequested: this.endRequested }; }
+    restore(data) { if (data?.s) { this.s = data.s; this.prev = data.prev; this.endRequested = !!data.endRequested; } }
 }
 
 function summarize(s, endAt, profile) {

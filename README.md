@@ -47,6 +47,22 @@ To also connect on page load **without clicking**, Chrome needs one setting:
 Beltline then finds your treadmill whenever the page is open and the treadmill is on.
 Settings → Treadmill shows which mode is active.
 
+## Keep it recording
+
+Beltline records while its page is open, also in a background tab or a minimized window. Closing the page
+ends the Bluetooth connection.
+
+- **Install it as an app**: in Chrome, click the install icon in the address bar (or ⋮ → *Cast, save and share* →
+  *Install page as app*). Beltline then has its own window and Dock icon, apart from your browser tabs.
+  To open it when you log in: `chrome://apps` → right-click Beltline → *Start app when you sign in*.
+- **Stop Chrome from putting it to sleep**: Chrome Settings → Performance → *Always keep these sites active* → add
+  `simon44556.github.io`.
+- **Refresh or closed by accident?** The walk is kept. If the treadmill reports *stopped* without you pressing Stop
+  in Beltline (it does that when it loses the app), the walk stays open for 3 minutes: reconnect and start
+  again to continue it. If you open Beltline while the belt is already running, it takes the treadmill's
+  own totals for the walk so far.
+- **Reconnect after a refresh** is one click (*Reconnect to …*), or none with the Chrome flag under Auto-connect.
+
 ## Steps
 
 Some treadmills (PitPat models included) report 0 steps, and FTMS has no step field at all. When the treadmill reports
@@ -74,6 +90,7 @@ the treadmill's own display showed. That is enough to fix field offsets for a ne
 | `js/session.js` | Walk tracking, step and energy estimates (pure, tested) |
 | `js/health.js` | Health export files, iCloud folder access |
 | `js/demo.js` | Simulated treadmill for `?demo` |
+| `manifest.webmanifest`, `sw.js`, `icons/` | Installable app; network-first cache so a reload always gets the latest version |
 | `test/` | `node --test` (Node 20+) |
 
 Adding a protocol: write `js/drivers/<name>.js` with the same fields as `pitpat.js` (service, characteristics,

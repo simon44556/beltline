@@ -1,7 +1,7 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker } from './session.js';
+import { SessionTracker, STOP_GRACE_S } from './session.js';
 import * as health from './health.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +23,7 @@ const tm = new Treadmill(drivers, { profile: () => profile });
 const tracker = new SessionTracker();
 tracker.profile = profile;
 tracker.restore(store.get('beltline.live', null));
-if (tracker.active && Date.now() - tracker.s.lastAt > 2 * 60 * 1000) saveSession(tracker.finish(profile)); // stale after reload
+if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) { saveSession(tracker.finish(profile)); store.set('beltline.live', null); } // too old to continue
 
 // ---------- speed range ----------
 const range = () => {
@@ -41,7 +41,10 @@ function setTarget(kph, send = true) {
 }
 
 // ---------- Bluetooth events ----------
-tm.addEventListener('state', () => { render(); renderSettings(); });
+tm.addEventListener('state', (e) => {
+    if (e.detail.state === 'connected') store.set('beltline.deviceName', tm.name);
+    render(); renderSettings();
+});
 tm.addEventListener('reading', (e) => {
     clearTimeout(dropTimer);
     reading = e.detail;
@@ -58,7 +61,7 @@ tm.addEventListener('drop', () => {
     reading = null;
     // Give auto-reconnect two minutes before closing the walk.
     clearTimeout(dropTimer);
-    dropTimer = setTimeout(() => { const s = tracker.finish(profile); if (s) saveSession(s); store.set('beltline.live', null); render(); }, 2 * 60 * 1000);
+    dropTimer = setTimeout(() => { const s = tracker.finish(profile); if (s) saveSession(s); store.set('beltline.live', null); render(); }, STOP_GRACE_S * 1000);
     render();
 });
 tm.addEventListener('raw', (e) => logPacket('←', e.detail.bytes));
@@ -80,7 +83,13 @@ $('startBtn').addEventListener('click', () => {
     if (reading?.state === 'running') tm.command('pause');
     else tm.command('start', target);
 });
-$('stopBtn').addEventListener('click', () => tm.command('stop'));
+$('stopBtn').addEventListener('click', () => {
+    tm.command('stop');
+    const s = tracker.requestEnd(); // a Stop pressed here really ends the walk
+    if (s) saveSession(s);
+    store.set('beltline.live', tracker.toJSON());
+    render();
+});
 $('upBtn').addEventListener('click', () => setTarget(target + range().step));
 $('downBtn').addEventListener('click', () => setTarget(target - range().step));
 
@@ -232,6 +241,9 @@ function render() {
 
     $('speedNow').textContent = connected && reading?.kph != null ? reading.kph.toFixed(1) : '0.0';
     $('runState').textContent = { running: 'Running', paused: 'Paused', stopped: 'Stopped', starting: 'Starting…', idle: 'Ready', off: 'Idle' }[run] || run;
+    if (tracker.active && run !== 'running') $('runState').textContent += ' · walk kept open, start again to continue';
+    const known = store.get('beltline.deviceName', null);
+    $('connectBig').textContent = known ? `Reconnect to ${known}` : 'Connect treadmill';
     $('targetText').textContent = target.toFixed(1);
 
     for (const id of ['startBtn', 'stopBtn', 'upBtn', 'downBtn']) $(id).disabled = !connected;
@@ -307,6 +319,8 @@ function notice(msg) {
 }
 
 // ---------- start ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
 setInterval(() => { const s = tracker.tick(); if (s) { saveSession(s); store.set('beltline.live', null); } render(); }, 5000);
 renderHistory();
 // Step estimates depend on height: ask once instead of silently using the default.

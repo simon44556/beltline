@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionTracker, estimateSteps, estimateKcal, PAUSE_TIMEOUT_S } from '../js/session.js';
+import { SessionTracker, estimateSteps, estimateKcal, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
 
 function clock() { let t = 1_700_000_000_000; const now = () => t; now.add = (s) => { t += s * 1000; }; return now; }
 const R = (state, kph, distanceM, steps, kcal, elapsedS) => ({ state, kph, distanceM, steps, kcal, elapsedS });
@@ -16,6 +16,7 @@ test('walk with device steps: start, run, stop → one session', () => {
     t.update(R('running', 3, 0, 0, 0, 0));
     for (let i = 1; i <= 60; i++) { now.add(10); t.update(R('running', 3, i * 8.3, i * 11, Math.floor(i / 4), i * 10)); }
     now.add(1);
+    assert.equal(t.requestEnd(), null);            // belt still running: wait for it to stop
     const s = t.update(R('stopped', 0, 498, 660, 15, 600), {}, 'PitPat-T01');
     assert.equal(s.durationS, 600);
     assert.equal(s.distanceM, 498);
@@ -30,6 +31,7 @@ test('treadmill reporting 0 steps → estimate from distance and height', () => 
     t.profile = { heightCm: 180 };
     t.update(R('running', 4, 0, 0, 0, 0));
     now.add(900); t.update(R('running', 4, 1000, 0, 0, 900));
+    t.requestEnd();
     const s = t.update(R('stopped', 0, 1000, 0, 0, 900));
     assert.equal(s.stepsEstimated, true);
     assert.equal(s.steps, estimateSteps(1000, 180));
@@ -65,5 +67,54 @@ test('accidental start (a few seconds) is discarded', () => {
     const now = clock(), t = new SessionTracker({ now });
     t.update(R('running', 1, 0, 0, 0, 0));
     now.add(5);
+    t.requestEnd();
     assert.equal(t.update(R('stopped', 0, 2, 3, 0, 5)), null);
+    assert.equal(t.active, false);
+});
+
+test('treadmill stops by itself (page refresh): walk stays open, restart continues it', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 3, 0, 0, 0, 0));
+    now.add(60); t.update(R('running', 3, 50, 70, 1, 60));
+    now.add(2); assert.equal(t.update(R('stopped', 0, 0, 0, 0, 0)), null);   // counters reset too
+    assert.equal(t.active, true);
+    now.add(30); t.update(R('running', 3, 0, 0, 0, 0));
+    now.add(60); t.update(R('running', 3, 50, 70, 1, 60));
+    t.requestEnd();
+    const s = t.update(R('stopped', 0, 50, 70, 1, 60));
+    assert.equal(s.distanceM, 100);
+    assert.equal(s.steps, 140);
+    assert.equal(s.durationS, 120);
+});
+
+test('stopped longer than the grace period ends the walk', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 3, 0, 0, 0, 0));
+    now.add(60); t.update(R('running', 3, 50, 70, 1, 60));
+    now.add(1); t.update(R('stopped', 0, 50, 70, 1, 60));
+    now.add(STOP_GRACE_S - 10); assert.equal(t.tick(), null);
+    now.add(20);
+    const s = t.tick();
+    assert.equal(s.durationS, 60);
+});
+
+test('page reload: restored walk continues from saved state', () => {
+    const now = clock(), a = new SessionTracker({ now });
+    a.update(R('running', 3, 0, 0, 0, 0));
+    now.add(60); a.update(R('running', 3, 50, 70, 1, 60));
+    const saved = JSON.parse(JSON.stringify(a.toJSON()));
+    const b = new SessionTracker({ now }); b.restore(saved);
+    now.add(20); b.update(R('running', 3, 67, 93, 1, 80));
+    assert.equal(b.live({}).distanceM, 67);
+    assert.equal(b.live({}).durationS, 80);
+});
+
+test('opening the page mid-walk takes the treadmill totals', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 3, 400, 520, 12, 480));
+    const live = t.live({});
+    assert.equal(live.distanceM, 400);
+    assert.equal(live.steps, 520);
+    assert.equal(live.durationS, 480);
+    assert.equal(live.start, now() - 480 * 1000);
 });
