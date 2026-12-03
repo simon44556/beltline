@@ -3,9 +3,10 @@
 Control a Bluetooth walking pad or treadmill from a Mac, in Chrome. It shows live speed, time, distance, steps and energy,
 keeps a history of your walks, and sends them to Apple Health through a small iPhone Shortcut.
 
-No install, no build, no account: a static page served on `localhost`.
+**Open it: https://simon44556.github.io/beltline/** in Chrome or Edge. Nothing to install.
+[Try the demo](https://simon44556.github.io/beltline/?demo) (a simulated treadmill).
 
-## Start
+## Run locally instead
 
 ```sh
 ./start.sh
@@ -15,6 +16,8 @@ This opens `http://localhost:8765` in Chrome. Stop with Ctrl+C.
 Use **Chrome or Edge**: Safari and Firefox have no Web Bluetooth.
 
 To try it without a treadmill, open `http://localhost:8765/?demo` (a simulated treadmill; `?demo=fast` runs 10× faster).
+
+Walk history is stored per address: the website and `localhost` each keep their own. Use **Export** and **Import** to move it.
 
 ## Works with
 
