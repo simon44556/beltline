@@ -421,31 +421,41 @@ function endProgram() {
     renderProgramBar();
 }
 
+// Built once per mode (picker / running program) and then updated in place: rebuilding every second
+// would close an open dropdown.
 function renderProgramBar(pos = null, t = 0) {
     const bar = $('programBar');
-    bar.replaceChildren();
+    const mode = program ? 'running' : 'picker';
+    if (bar.dataset.mode !== mode) {
+        bar.dataset.mode = mode;
+        bar.replaceChildren();
+        if (program) {
+            const status = Object.assign(document.createElement('span'), { className: 'program-status', id: 'programStatus' });
+            const stop = Object.assign(document.createElement('button'), { className: 'btn small ghost', textContent: 'End program', type: 'button' });
+            stop.addEventListener('click', () => { endProgram(); renderLiveChart(); });
+            bar.append(status, stop);
+        } else {
+            const sel = Object.assign(document.createElement('select'), { id: 'programPick' });
+            sel.setAttribute('aria-label', 'Program');
+            for (const [id, p] of Object.entries(PROGRAMS)) sel.append(Object.assign(document.createElement('option'), { value: id, textContent: p.name, title: p.about }));
+            const mins = Object.assign(document.createElement('select'), { id: 'programMins' });
+            mins.setAttribute('aria-label', 'Length');
+            for (const m of [20, 30, 45, 60]) mins.append(Object.assign(document.createElement('option'), { value: m, textContent: `${m} min`, selected: m === 30 }));
+            const go = Object.assign(document.createElement('button'), { className: 'btn small', textContent: 'Start program', type: 'button', id: 'programGo' });
+            go.addEventListener('click', () => startProgram(sel.value, +mins.value));
+            bar.append(sel, mins, go);
+        }
+    }
     if (program) {
         const p = pos || planAt(program.plan, 0);
         const left = p.nextAt != null ? fmtTime(Math.max(0, p.nextAt - t)) : '';
-        const status = Object.assign(document.createElement('span'), { className: 'program-status' });
-        status.append(Object.assign(document.createElement('b'), { textContent: PROGRAMS[program.id].name }),
+        $('programStatus').replaceChildren(Object.assign(document.createElement('b'), { textContent: PROGRAMS[program.id].name }),
             ` · ${p.label} ${p.kph.toFixed(1)} km/h` + (p.nextAt != null ? ` · next ${p.nextLabel.toLowerCase()} ${p.nextKph.toFixed(1)} in ${left}` : ''));
-        const stop = Object.assign(document.createElement('button'), { className: 'btn small ghost', textContent: 'End program', type: 'button' });
-        stop.addEventListener('click', () => { endProgram(); renderLiveChart(); });
-        bar.append(status, stop);
-        return;
+    } else {
+        const go = $('programGo');
+        go.disabled = tm.state !== 'connected';
+        go.title = `Speeds around your current target (${target.toFixed(1)} km/h), ±1 km/h`;
     }
-    const sel = document.createElement('select');
-    sel.setAttribute('aria-label', 'Program');
-    for (const [id, p] of Object.entries(PROGRAMS)) sel.append(Object.assign(document.createElement('option'), { value: id, textContent: p.name, title: p.about }));
-    const mins = document.createElement('select');
-    mins.setAttribute('aria-label', 'Length');
-    for (const m of [20, 30, 45, 60]) mins.append(Object.assign(document.createElement('option'), { value: m, textContent: `${m} min`, selected: m === 30 }));
-    const go = Object.assign(document.createElement('button'), { className: 'btn small', textContent: 'Start program', type: 'button' });
-    go.disabled = tm.state !== 'connected';
-    go.title = `Speeds around your current target (${target.toFixed(1)} km/h), ±1 km/h`;
-    go.addEventListener('click', () => startProgram(sel.value, +mins.value));
-    bar.append(sel, mins, go);
 }
 
 // Detail row: speed over time and time spent at each speed.
