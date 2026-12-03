@@ -1,7 +1,7 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker, STOP_GRACE_S } from './session.js';
+import { SessionTracker, StrideCalibration, strideM, STOP_GRACE_S } from './session.js';
 import * as health from './health.js';
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +22,8 @@ const packets = [];
 const tm = new Treadmill(drivers, { profile: () => profile });
 const tracker = new SessionTracker();
 tracker.profile = profile;
+const calib = new StrideCalibration(store.get('beltline.stride', null)); // your stride per speed, learned from the treadmill
+tracker.calib = calib;
 tracker.restore(store.get('beltline.live', null));
 
 // ---------- speed range ----------
@@ -110,6 +112,7 @@ function walkStep(fn) {
     else if (before && !tracker.active) closeRecord(before, null); // ended but too short to keep
     else saveLive();
     store.set('beltline.live', tracker.toJSON());
+    store.set('beltline.stride', calib);
     renderHistory();
     return done;
 }
@@ -199,6 +202,7 @@ function openSettings() {
     $('sMax').value = profile.maxKph;
     $('packets').textContent = packets.join('\n') || 'Nothing received yet.';
     $('storageStatus').textContent = storageStatus();
+    renderStride();
     renderSettings();
     $('settings').showModal();
 }
@@ -292,7 +296,10 @@ function render() {
     $('mTime').textContent = fmtTime(live?.durationS);
     $('mDist').textContent = ((live?.distanceM || 0) / 1000).toFixed(2);
     $('mSteps').replaceChildren(...(live?.stepsEstimated && live.steps ? [est(), nf.format(live.steps)] : [nf.format(live?.steps || 0)]));
-    $('heightBtn').textContent = `Steps estimated for ${profile.heightCm} cm height · Adjust`;
+    $('heightBtn').textContent = live && !live.stepsEstimated && live.steps > 0
+        ? 'Steps counted by the treadmill'
+        : calib.list().length ? 'Steps estimated from your learned stride · Settings'
+        : `Steps estimated for ${profile.heightCm} cm height · Adjust`;
     $('mKcal').textContent = nf.format(live?.kcal || 0);
     $('mPace').textContent = live?.distanceM > 20 ? fmtPace(live.durationS / (live.distanceM / 1000)) : '--:--';
 
@@ -339,6 +346,16 @@ function renderHistory() {
     $('syncBtn').hidden = !sessions.some((s) => !s.synced && !s.inProgress);
     render();
 }
+
+function renderStride() {
+    const learned = calib.list();
+    const h = +$('sHeight').value || profile.heightCm;
+    const model = [2, 3, 4, 5].map((v) => `${v} km/h ${strideM(h, v).toFixed(2)} m`).join(' · ');
+    $('strideInfo').textContent = learned.length
+        ? `Your stride, learned from the treadmill: ${learned.map((x) => `${x.kph.toFixed(1)} km/h ${x.strideM.toFixed(2)} m`).join(' · ')}. Used for estimates at those speeds.`
+        : `Estimated stride for your height: ${model}. Beltline learns your real stride while the treadmill counts steps.`;
+}
+$('sHeight').addEventListener('input', renderStride);
 
 function storageStatus() {
     let ok = false;

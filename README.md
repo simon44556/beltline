@@ -65,9 +65,15 @@ ends the Bluetooth connection.
 
 ## Steps
 
-Most PitPat pads count steps themselves (Beltline reads them from either known packet layout). Some report 0,
-and FTMS has no step field at all. When the treadmill reports
-none, Beltline estimates steps from distance and your stride (0.415 × height). Estimated values are marked **≈**.
+Most PitPat pads count steps themselves, and Beltline uses that count. Beltline reads it from either known
+packet layout. When a treadmill reports no steps (some models; FTMS has no step field), Beltline estimates
+them second by second from the distance walked and your stride at that speed. Estimated values are marked **≈**.
+
+- **Stride model**: 0.415 × height at a normal pace (5 km/h), shorter when walking slower (scales with speed^0.6,
+  in line with gait studies and a real measurement: 195 cm at 2.4 km/h ≈ 0.52 m per step).
+- **Learned stride**: while the treadmill counts steps, Beltline records your real stride per 0.5 km/h speed band.
+  After about 200 steps in a band, estimates at that speed use your own stride. Settings shows what it has learned.
+
 Settings → *Steps from* can force either source.
 
 ## Apple Health

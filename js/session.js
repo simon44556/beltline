@@ -10,13 +10,63 @@ export const PAUSE_TIMEOUT_S = 20 * 60;
 export const STOP_GRACE_S = 3 * 60;
 export const MIN_WALK_S = 15;
 
-/** Walking stride from height (common pedometer rule of thumb: 0.415 × height). */
-export function strideM(heightCm) {
-    return (heightCm || 175) * 0.415 / 100;
+/**
+ * Step length (m) at a walking speed. The 0.415 × height rule holds for a normal pace (~5 km/h);
+ * slower walking uses clearly shorter steps. Step length grows roughly with speed^0.6
+ * (gait studies put the exponent around 0.4-0.6); 0.6 matches a real walking-pad
+ * measurement (195 cm, 2.4 km/h: 0.52 m per step).
+ */
+export const REF_KPH = 5;
+export const SPEED_EXPONENT = 0.6;
+
+export function strideM(heightCm, kph = REF_KPH) {
+    const atRef = (heightCm || 175) * 0.415 / 100;
+    const v = Math.min(Math.max(kph || REF_KPH, 0.5), 8);
+    return Math.min(Math.max(atRef * Math.pow(v / REF_KPH, SPEED_EXPONENT), 0.2), 1.1);
 }
 
-export function estimateSteps(distanceM, heightCm) {
-    return Math.round(distanceM / strideM(heightCm));
+export function estimateSteps(distanceM, heightCm, kph = REF_KPH) {
+    return Math.round(distanceM / strideM(heightCm, kph));
+}
+
+/**
+ * Personal stride per 0.5 km/h speed band, learned while the treadmill reports real steps.
+ * Plain data ({ buckets: { "2.5": { m, steps } } }) so it can be stored as JSON.
+ */
+export class StrideCalibration {
+    constructor(data) { this.buckets = data?.buckets ? { ...data.buckets } : {}; }
+    static key(kph) { return (Math.round(kph * 2) / 2).toFixed(1); }
+
+    /** Feed one reading's deltas. Ignores noise and counter resets. */
+    add(kph, dM, dSteps) {
+        if (!(kph >= 0.5) || !(dM >= 0) || !(dSteps > 0) || dSteps > 20 || dM > 20) return;
+        const b = (this.buckets[StrideCalibration.key(kph)] ??= { m: 0, steps: 0 });
+        b.m += dM;
+        b.steps += dSteps;
+    }
+
+    /** Learned stride for this speed, or null when the band has too little data. */
+    stride(kph) {
+        const b = this.buckets[StrideCalibration.key(kph)];
+        if (!b || b.steps < 200) return null;
+        const v = b.m / b.steps;
+        return v >= 0.2 && v <= 1.3 ? v : null;
+    }
+
+    /** Learned bands, for display: [{ kph, strideM, steps }]. */
+    list() {
+        return Object.entries(this.buckets)
+            .map(([k, b]) => ({ kph: +k, strideM: b.steps ? b.m / b.steps : 0, steps: b.steps }))
+            .filter((x) => x.steps >= 200)
+            .sort((a, b) => a.kph - b.kph);
+    }
+
+    toJSON() { return { buckets: this.buckets }; }
+}
+
+/** Stride to use for estimates: the user's learned value for this speed, else the model. */
+export function strideFor(kph, profile = {}, calib = null) {
+    return calib?.stride(kph) ?? strideM(profile.heightCm, kph);
 }
 
 /**
@@ -34,6 +84,7 @@ export class SessionTracker {
         this.s = null;     // active session accumulator
         this.prev = null;  // previous reading
         this.endRequested = false; // user pressed Stop: end on the next non-running reading
+        this.calib = null;         // optional StrideCalibration, fed while the treadmill counts steps
     }
 
     get active() { return !!this.s; }
@@ -42,7 +93,7 @@ export class SessionTracker {
      * Feed one parsed reading. Returns a finished session when this reading ended one, else null.
      * reading: { state, kph, distanceM, steps, kcal, elapsedS }
      */
-    update(reading, profile = {}, deviceName = '') {
+    update(reading, profile = this.profile || {}, deviceName = '') {
         const t = this.now();
         if (!this.s) {
             if (reading.state !== 'running') { this.prev = reading; this.endRequested = false; return null; }
@@ -51,7 +102,7 @@ export class SessionTracker {
             const rejoin = this.prev == null && (reading.elapsedS ?? 0) > 5;
             this.s = {
                 startedAt: rejoin ? t - reading.elapsedS * 1000 : t, lastAt: t, device: deviceName,
-                distanceM: 0, devSteps: 0, devKcal: 0, estKcal: 0, movingS: 0, pausedAt: null, stoppedAt: null,
+                distanceM: 0, devSteps: 0, estSteps: 0, devKcal: 0, estKcal: 0, movingS: 0, pausedAt: null, stoppedAt: null,
             };
             this.prev = rejoin ? { distanceM: 0, steps: 0, kcal: 0, elapsedS: 0 } : reading;
             if (!rejoin) return null;
@@ -65,9 +116,15 @@ export class SessionTracker {
             if (a == null || b < a - 1) return b;  // counter reset: count from zero
             return Math.max(0, b - a);             // ignore rounding jitter
         };
-        s.distanceM += delta('distanceM');
-        s.devSteps += delta('steps');
+        const dM = delta('distanceM'), dSteps = delta('steps');
+        const reset = (k) => p[k] != null && reading[k] != null && reading[k] < p[k] - 1;
+        s.distanceM += dM;
+        s.devSteps += dSteps;
         s.devKcal += delta('kcal');
+        // Estimated steps at the speed actually walked (stride depends on speed).
+        const kph = reading.kph || p.kph || 0;
+        s.estSteps = (s.estSteps || 0) + (dM > 0 ? dM / strideFor(kph, profile, this.calib) : 0);
+        if (this.calib && !reset('steps') && !reset('distanceM')) this.calib.add(kph, dM, dSteps);
         if (reading.state === 'running') {
             s.movingS += reading.elapsedS != null && p.elapsedS != null ? delta('elapsedS') : dt;
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
@@ -121,7 +178,8 @@ export class SessionTracker {
 
 function summarize(s, endAt, profile) {
     const mode = profile.stepSource || 'auto';
-    const est = estimateSteps(s.distanceM, profile.heightCm);
+    // Older saved walks have no estSteps: fall back to distance at normal pace.
+    const est = s.estSteps != null ? Math.round(s.estSteps) : estimateSteps(s.distanceM, profile.heightCm);
     const useDevice = mode === 'device' || (mode === 'auto' && s.devSteps > 0);
     const durationS = Math.round(s.movingS);
     return {

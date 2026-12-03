@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionTracker, estimateSteps, estimateKcal, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
+import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
 
 function clock() { let t = 1_700_000_000_000; const now = () => t; now.add = (s) => { t += s * 1000; }; return now; }
 const R = (state, kph, distanceM, steps, kcal, elapsedS) => ({ state, kph, distanceM, steps, kcal, elapsedS });
@@ -34,7 +34,7 @@ test('treadmill reporting 0 steps → estimate from distance and height', () => 
     t.requestEnd();
     const s = t.update(R('stopped', 0, 1000, 0, 0, 900));
     assert.equal(s.stepsEstimated, true);
-    assert.equal(s.steps, estimateSteps(1000, 180));
+    assert.equal(s.steps, estimateSteps(1000, 180, 4));   // stride at the speed walked (4 km/h)
     assert.equal(s.kcalEstimated, true);
     assert.ok(s.kcal > 0);
 });
@@ -117,4 +117,33 @@ test('opening the page mid-walk takes the treadmill totals', () => {
     assert.equal(live.steps, 520);
     assert.equal(live.durationS, 480);
     assert.equal(live.start, now() - 480 * 1000);
+});
+
+test('stride model: shorter steps when walking slowly', () => {
+    assert.ok(Math.abs(strideM(175) - 0.726) < 0.001);              // normal pace: 0.415 × height
+    assert.ok(Math.abs(strideM(195, 2.4) - 0.52) < 0.01);           // measured on a walking pad
+    assert.ok(strideM(195, 2) < strideM(195, 3) && strideM(195, 3) < strideM(195, 5));
+});
+
+test('learns stride from treadmill steps and uses it when steps go missing', () => {
+    const now = clock(), calib = new StrideCalibration();
+    const a = new SessionTracker({ now }); a.calib = calib;
+    a.update(R('running', 2.5, 0, 0, 0, 0));
+    for (let i = 1; i <= 300; i++) { now.add(1); a.update(R('running', 2.5, i * 0.7, Math.round(i * 1.4), 0, i)); } // 0.5 m steps
+    assert.ok(Math.abs(calib.stride(2.5) - 0.5) < 0.01);
+    assert.equal(calib.stride(4), null);                           // no data for that speed yet
+    const restored = new StrideCalibration(JSON.parse(JSON.stringify(calib)));
+
+    const b = new SessionTracker({ now }); b.calib = restored; b.profile = { heightCm: 195 };
+    b.update(R('running', 2.5, 0, 0, 0, 0));
+    now.add(600); b.update(R('running', 2.5, 500, 0, 0, 600));
+    const s = b.finish({ heightCm: 195 });
+    assert.equal(s.stepsEstimated, true);
+    assert.equal(s.steps, 1000);                                   // 500 m / learned 0.5 m
+});
+
+test('calibration ignores counter resets and junk', () => {
+    const c = new StrideCalibration();
+    c.add(2.5, 5, 0); c.add(2.5, 500, 900); c.add(0, 1, 2); c.add(2.5, -1, 2);
+    assert.deepEqual(c.list(), []);
 });
