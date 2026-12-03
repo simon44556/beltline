@@ -25,7 +25,7 @@
 
     <section class="console" aria-label="Treadmill control">
         <div class="speed">
-            <div class="speed-value"><span id="speedNow">–</span><small>km/h</small></div>
+            <div class="speed-value"><span id="speedNow">0.0</span><small>km/h</small></div>
             <div class="speed-sub"><span id="runState">Idle</span> · target <span id="targetText">2.0</span> km/h</div>
         </div>
 
@@ -37,12 +37,19 @@
 
         <div class="row presets" id="presets"></div>
 
+        <div class="connect-panel" id="connectPanel">
+            <button id="connectBig" class="btn primary wide">Connect treadmill</button>
+            <p class="hint">Turn the treadmill on and close its phone app first. You can set the target speed now.</p>
+        </div>
+
+        <div id="runControls">
         <div class="row controls">
             <button id="downBtn" class="btn square" aria-label="Slower">−</button>
             <button id="startBtn" class="btn primary wide">Start</button>
             <button id="upBtn" class="btn square" aria-label="Faster">+</button>
         </div>
         <button id="stopBtn" class="btn stop wide">Stop</button>
+        </div>
     </section>
 
     <section class="readout" aria-label="This session">
@@ -51,7 +58,7 @@
         <div class="metric"><span class="label">Steps</span><span class="val" id="mSteps">0</span></div>
         <button id="heightBtn" class="linkish" type="button"></button>
         <div class="metric"><span class="label">Energy</span><span class="val"><span id="mKcal">0</span><small>kcal</small></span></div>
-        <div class="metric"><span class="label">Pace</span><span class="val"><span id="mPace">–</span><small>/km</small></span></div>
+        <div class="metric"><span class="label">Pace</span><span class="val"><span id="mPace">--:--</span><small>/km</small></span></div>
         <p class="today" id="today"></p>
     </section>
 

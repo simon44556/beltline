@@ -141,3 +141,8 @@ fieldset > .btn, fieldset > .row { justify-self: start; }
 select { max-width: 300px; }
 .linkish { justify-self: start; display: block; margin: 6px 0 0; padding: 0; border: 0; background: none; color: var(--ink-2); font-size: 13px; cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 3px; }
 .linkish:hover { color: var(--ink); text-decoration-color: var(--accent); }
+
+.speed-value { white-space: nowrap; }
+#speedNow.dim { color: var(--ink-3); }
+.connect-panel { display: grid; gap: var(--s2); }
+.conn .btn.primary { padding: 7px 16px; }

@@ -71,6 +71,7 @@ function logPacket(dir, bytes) {
 }
 
 // ---------- controls ----------
+$('connectBig').addEventListener('click', () => $('connectBtn').click());
 $('connectBtn').addEventListener('click', async () => {
     if (tm.state === 'connected' || tm.state === 'searching' || tm.state === 'connecting') return tm.disconnect();
     try { await tm.pick(); } catch (err) { if (err.name !== 'NotFoundError') notice(`Could not connect: ${err.message}`); }
@@ -208,7 +209,7 @@ async function renderSettings() {
 
 // ---------- rendering ----------
 const fmtTime = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`; };
-const fmtPace = (secPerKm) => (Number.isFinite(secPerKm) && secPerKm > 0 && secPerKm < 3600 ? fmtTime(secPerKm) : '–');
+const fmtPace = (secPerKm) => (Number.isFinite(secPerKm) && secPerKm > 0 && secPerKm < 3600 ? fmtTime(secPerKm) : '--:--');
 const nf = new Intl.NumberFormat();
 
 function render() {
@@ -223,8 +224,13 @@ function render() {
     }[tm.state];
     $('connectBtn').textContent = tm.state === 'disconnected' ? 'Connect' : 'Disconnect';
     $('connectBtn').hidden = !Treadmill.available;
+    $('connectBtn').classList.toggle('primary', tm.state === 'disconnected');
+    // Disconnected: one big Connect button instead of controls that cannot do anything yet.
+    $('connectPanel').hidden = tm.state !== 'disconnected' || !Treadmill.available;
+    $('runControls').hidden = tm.state === 'disconnected';
+    $('speedNow').classList.toggle('dim', !connected);
 
-    $('speedNow').textContent = connected && reading?.kph != null ? reading.kph.toFixed(1) : '–';
+    $('speedNow').textContent = connected && reading?.kph != null ? reading.kph.toFixed(1) : '0.0';
     $('runState').textContent = { running: 'Running', paused: 'Paused', stopped: 'Stopped', starting: 'Starting…', idle: 'Ready', off: 'Idle' }[run] || run;
     $('targetText').textContent = target.toFixed(1);
 
@@ -260,7 +266,7 @@ function render() {
     $('mSteps').replaceChildren(...(live?.stepsEstimated && live.steps ? [est(), nf.format(live.steps)] : [nf.format(live?.steps || 0)]));
     $('heightBtn').textContent = `Steps estimated for ${profile.heightCm} cm height · Adjust`;
     $('mKcal').textContent = nf.format(live?.kcal || 0);
-    $('mPace').textContent = live?.distanceM > 20 ? fmtPace(live.durationS / (live.distanceM / 1000)) : '–';
+    $('mPace').textContent = live?.distanceM > 20 ? fmtPace(live.durationS / (live.distanceM / 1000)) : '--:--';
 
     // today
     const day = new Date().toDateString();
