@@ -1,0 +1,313 @@
+// Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
+import { drivers } from './drivers/index.js';
+import { Treadmill, hex } from './ble.js';
+import { SessionTracker } from './session.js';
+import * as health from './health.js';
+
+const $ = (id) => document.getElementById(id);
+const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+// ---------- state ----------
+let profile = { heightCm: 175, weightKg: 80, stepSource: 'auto', maxKph: 6, ...store.get('beltline.profile', {}) };
+let sessions = store.get('beltline.sessions', null) ?? migrateUpstreamHistory();
+let reading = null;
+let target = store.get('beltline.target', 2.0);
+let lastUserSpeedAt = 0;
+let dropTimer = null;
+const packets = [];
+
+const tm = new Treadmill(drivers, { profile: () => profile });
+const tracker = new SessionTracker();
+tracker.profile = profile;
+tracker.restore(store.get('beltline.live', null));
+if (tracker.active && Date.now() - tracker.s.lastAt > 2 * 60 * 1000) saveSession(tracker.finish(profile)); // stale after reload
+
+// ---------- speed range ----------
+const range = () => {
+    const d = tm.driver || drivers[0];
+    return { min: d.minKph, max: Math.min(d.maxKph, profile.maxKph || d.maxKph), step: d.stepKph || 0.1 };
+};
+const clamp = (v) => { const r = range(); return Math.round(Math.min(r.max, Math.max(r.min, v)) * 10) / 10; };
+
+function setTarget(kph, send = true) {
+    target = clamp(kph);
+    store.set('beltline.target', target);
+    lastUserSpeedAt = Date.now();
+    if (send && reading?.state === 'running') tm.command('setSpeed', target);
+    render();
+}
+
+// ---------- Bluetooth events ----------
+tm.addEventListener('state', () => { render(); renderSettings(); });
+tm.addEventListener('reading', (e) => {
+    clearTimeout(dropTimer);
+    reading = e.detail;
+    // Follow speed changes made on the treadmill's own remote.
+    if (reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
+        target = clamp(reading.kph);
+    }
+    const done = tracker.update(reading, profile, tm.name);
+    if (done) saveSession(done);
+    store.set('beltline.live', tracker.toJSON());
+    render();
+});
+tm.addEventListener('drop', () => {
+    reading = null;
+    // Give auto-reconnect two minutes before closing the walk.
+    clearTimeout(dropTimer);
+    dropTimer = setTimeout(() => { const s = tracker.finish(profile); if (s) saveSession(s); store.set('beltline.live', null); render(); }, 2 * 60 * 1000);
+    render();
+});
+tm.addEventListener('raw', (e) => logPacket('←', e.detail.bytes));
+tm.addEventListener('sent', (e) => { if (e.detail.bytes.length > 5) logPacket('→', e.detail.bytes); }); // skip heartbeats
+
+function logPacket(dir, bytes) {
+    packets.push(`${new Date().toLocaleTimeString()} ${dir} ${hex(bytes)}`);
+    if (packets.length > 40) packets.shift();
+    if ($('settings').open) $('packets').textContent = packets.join('\n');
+}
+
+// ---------- controls ----------
+$('connectBtn').addEventListener('click', async () => {
+    if (tm.state === 'connected' || tm.state === 'searching' || tm.state === 'connecting') return tm.disconnect();
+    try { await tm.pick(); } catch (err) { if (err.name !== 'NotFoundError') notice(`Could not connect: ${err.message}`); }
+});
+$('startBtn').addEventListener('click', () => {
+    if (reading?.state === 'running') tm.command('pause');
+    else tm.command('start', target);
+});
+$('stopBtn').addEventListener('click', () => tm.command('stop'));
+$('upBtn').addEventListener('click', () => setTarget(target + range().step));
+$('downBtn').addEventListener('click', () => setTarget(target - range().step));
+
+const belt = $('belt');
+const beltKph = (x) => { const r = range(), b = belt.getBoundingClientRect(); return r.min + ((x - b.left) / b.width) * (r.max - r.min); };
+belt.addEventListener('pointerdown', (e) => {
+    if (belt.getAttribute('aria-disabled') === 'true') return;
+    belt.setPointerCapture(e.pointerId);
+    setTarget(beltKph(e.clientX), false);
+});
+belt.addEventListener('pointermove', (e) => { if (belt.hasPointerCapture(e.pointerId)) setTarget(beltKph(e.clientX), false); });
+belt.addEventListener('pointerup', () => setTarget(target)); // send once, on release
+belt.addEventListener('keydown', (e) => {
+    const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+    if (d) { e.preventDefault(); setTarget(target + d * range().step); }
+});
+
+// ---------- history & Health ----------
+function saveSession(s) {
+    if (!s) return;
+    sessions.unshift(s);
+    persistSessions();
+    syncHealth(false);
+}
+function persistSessions() { store.set('beltline.sessions', sessions); renderHistory(); }
+
+async function syncHealth(ask) {
+    if (!health.supported) return;
+    try {
+        const r = await health.syncSessions(sessions, { ask, markSynced: (id) => { const s = sessions.find((x) => x.id === id); if (s) s.synced = true; } });
+        if (r.written) { persistSessions(); if (ask) notice(`${r.written} walk${r.written > 1 ? 's' : ''} written to the Health folder.`); }
+    } catch (err) { notice(`Health sync failed: ${err.message}`); }
+    renderHistory();
+    renderSettings();
+}
+$('syncBtn').addEventListener('click', async () => {
+    if (!health.supported) return sessions.filter((s) => !s.synced).forEach(health.downloadRecord);
+    if (!(await health.getFolder())) return openSettings();
+    syncHealth(true);
+});
+$('healthPick').addEventListener('click', async () => {
+    try { await health.chooseFolder(); await syncHealth(true); } catch (err) { if (err.name !== 'AbortError') notice(err.message); }
+});
+$('healthClear').addEventListener('click', async () => { await health.clearFolder(); renderSettings(); renderHistory(); });
+
+$('exportBtn').addEventListener('click', () => {
+    const a = Object.assign(document.createElement('a'), {
+        href: URL.createObjectURL(new Blob([JSON.stringify(sessions, null, 2)], { type: 'application/json' })),
+        download: 'beltline-walks.json',
+    });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+$('importBtn').addEventListener('click', () => { $('importInput').value = ''; $('importInput').click(); });
+$('importInput').addEventListener('change', async () => {
+    const f = $('importInput').files?.[0];
+    if (!f) return;
+    try {
+        const data = JSON.parse(await f.text());
+        if (!Array.isArray(data)) throw new Error('expected a list of walks');
+        const clean = data.map(sanitizeSession).filter(Boolean);
+        const ids = new Set(sessions.map((s) => s.id));
+        sessions = [...sessions, ...clean.filter((s) => !ids.has(s.id))].sort((a, b) => b.start - a.start);
+        persistSessions();
+        notice(`Imported ${clean.length} walks.`);
+    } catch (err) { notice(`Import failed: ${err.message}`); }
+});
+
+function sanitizeSession(x) {
+    const n = (v) => (Number.isFinite(+v) ? +v : 0);
+    const start = typeof x?.start === 'number' ? x.start : Date.parse(x?.start ?? x?.date);
+    if (!Number.isFinite(start)) return null;
+    return {
+        id: new Date(start).toISOString(), start, end: n(x.end) || start + n(x.durationS ?? x.duration) * 1000,
+        durationS: n(x.durationS ?? x.duration), distanceM: n(x.distanceM), steps: n(x.steps),
+        stepsEstimated: !!x.stepsEstimated, kcal: n(x.kcal ?? parseFloat(x.calories)), kcalEstimated: !!x.kcalEstimated,
+        avgKph: n(x.avgKph ?? x.avgSpeed), device: String(x.device ?? ''), synced: !!x.synced,
+    };
+}
+
+/** One-time import of sessions saved by the original PitPat-WebBT page on this origin. */
+function migrateUpstreamHistory() {
+    const old = store.get('treadmill_sessions', []);
+    return Array.isArray(old) ? old.map(sanitizeSession).filter(Boolean).map((s) => ({ ...s, synced: true })) : [];
+}
+
+// ---------- settings ----------
+function openSettings() {
+    $('sHeight').value = profile.heightCm;
+    $('sWeight').value = profile.weightKg;
+    $('sSteps').value = profile.stepSource;
+    $('sMax').value = profile.maxKph;
+    $('packets').textContent = packets.join('\n') || 'Nothing received yet.';
+    renderSettings();
+    $('settings').showModal();
+}
+$('settingsBtn').addEventListener('click', openSettings);
+$('heightBtn').addEventListener('click', () => { openSettings(); $('sHeight').select(); });
+$('settings').addEventListener('close', () => {
+    profile = {
+        heightCm: +$('sHeight').value || 175,
+        weightKg: +$('sWeight').value || 80,
+        stepSource: $('sSteps').value,
+        maxKph: +$('sMax').value || 6,
+    };
+    tracker.profile = profile;
+    store.set('beltline.profile', profile);
+    target = clamp(target);
+    render();
+});
+$('forgetBtn').addEventListener('click', async () => { await tm.disconnect({ forget: true }); renderSettings(); });
+$('copyPackets').addEventListener('click', () => navigator.clipboard.writeText(packets.join('\n')));
+
+async function renderSettings() {
+    $('autoHint').textContent = !Treadmill.available ? 'This browser has no Web Bluetooth. Use Chrome or Edge.'
+        : Treadmill.canRemember ? `Auto-connect is on: Beltline reconnects to ${tm.device?.name || 'your treadmill'} whenever this page is open and the treadmill is on.`
+        : 'Auto-connect after a page reload needs a Chrome setting: open chrome://flags, enable "Experimental Web Platform features", relaunch. Until then: one click on Connect per page load; drop-outs still reconnect on their own.';
+    if (!health.supported) { $('healthStatus').textContent = 'This browser cannot write to folders; Sync downloads files instead.'; return; }
+    const dir = await health.getFolder();
+    const access = await health.folderAccess(dir).catch(() => 'prompt');
+    $('healthStatus').textContent = !dir ? 'No folder chosen.'
+        : access === 'granted' ? `Writing walks to “${dir.name}”.`
+        : `Folder “${dir.name}” chosen. Chrome needs a click to allow writing after a restart: use Sync to Health.`;
+    $('healthClear').hidden = !dir;
+}
+
+// ---------- rendering ----------
+const fmtTime = (s) => { s = Math.round(s || 0); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${m}:${String(ss).padStart(2, '0')}`; };
+const fmtPace = (secPerKm) => (Number.isFinite(secPerKm) && secPerKm > 0 && secPerKm < 3600 ? fmtTime(secPerKm) : '–');
+const nf = new Intl.NumberFormat();
+
+function render() {
+    const run = reading?.state || (tm.state === 'connected' ? 'stopped' : 'off');
+    document.body.dataset.run = run;
+    const connected = tm.state === 'connected';
+
+    const conn = $('conn');
+    conn.dataset.state = tm.state;
+    $('connText').textContent = {
+        connected: tm.name, connecting: `Connecting to ${tm.name}…`, searching: `Looking for ${tm.name}… turn it on`, disconnected: 'Not connected',
+    }[tm.state];
+    $('connectBtn').textContent = tm.state === 'disconnected' ? 'Connect' : 'Disconnect';
+    $('connectBtn').hidden = !Treadmill.available;
+
+    $('speedNow').textContent = connected && reading?.kph != null ? reading.kph.toFixed(1) : '–';
+    $('runState').textContent = { running: 'Running', paused: 'Paused', stopped: 'Stopped', starting: 'Starting…', idle: 'Ready', off: 'Idle' }[run] || run;
+    $('targetText').textContent = target.toFixed(1);
+
+    for (const id of ['startBtn', 'stopBtn', 'upBtn', 'downBtn']) $(id).disabled = !connected;
+    $('startBtn').textContent = run === 'running' ? 'Pause' : run === 'paused' ? 'Resume' : 'Start';
+
+    // belt ruler
+    const r = range(), pct = (v) => ((v - r.min) / (r.max - r.min)) * 100;
+    $('beltMarker').style.left = `${pct(target)}%`;
+    $('beltFill').style.width = `${connected && reading?.kph ? Math.max(0, pct(reading.kph)) : 0}%`;
+    belt.setAttribute('aria-valuemin', r.min); belt.setAttribute('aria-valuemax', r.max); belt.setAttribute('aria-valuenow', target);
+    const key = `${r.min}-${r.max}`;
+    if (belt.dataset.key !== key) {
+        belt.dataset.key = key;
+        const ticks = $('beltTicks'); ticks.replaceChildren();
+        for (let v = Math.ceil(r.min * 2) / 2; v <= r.max + 1e-9; v += 0.5) {
+            const i = document.createElement('i'); i.style.left = `${pct(v)}%`;
+            if (Number.isInteger(v)) { i.className = 'major'; const b = document.createElement('b'); b.style.left = `${pct(v)}%`; b.textContent = v; ticks.append(b); }
+            ticks.append(i);
+        }
+        const p = $('presets'); p.replaceChildren();
+        for (let v = Math.max(2, Math.ceil(r.min)); v <= Math.min(r.max, 6); v++) {
+            const b = Object.assign(document.createElement('button'), { className: 'btn', textContent: v.toFixed(1) });
+            b.dataset.v = v; b.addEventListener('click', () => setTarget(v)); p.append(b);
+        }
+    }
+    for (const b of $('presets').children) b.classList.toggle('on', Math.abs(+b.dataset.v - target) < 0.05);
+
+    // this walk
+    const live = tracker.live(profile);
+    $('mTime').textContent = fmtTime(live?.durationS);
+    $('mDist').textContent = ((live?.distanceM || 0) / 1000).toFixed(2);
+    $('mSteps').replaceChildren(...(live?.stepsEstimated && live.steps ? [est(), nf.format(live.steps)] : [nf.format(live?.steps || 0)]));
+    $('heightBtn').textContent = `Steps estimated for ${profile.heightCm} cm height · Adjust`;
+    $('mKcal').textContent = nf.format(live?.kcal || 0);
+    $('mPace').textContent = live?.distanceM > 20 ? fmtPace(live.durationS / (live.distanceM / 1000)) : '–';
+
+    // today
+    const day = new Date().toDateString();
+    const todays = sessions.filter((s) => new Date(s.start).toDateString() === day).concat(live ? [live] : []);
+    const steps = todays.reduce((a, s) => a + (s.steps || 0), 0), km = todays.reduce((a, s) => a + (s.distanceM || 0), 0) / 1000;
+    $('today').textContent = todays.length ? `Today: ${nf.format(steps)} steps · ${km.toFixed(2)} km · ${todays.length} walk${todays.length > 1 ? 's' : ''}` : '';
+}
+
+function est() { const s = document.createElement('span'); s.className = 'est'; s.title = 'Estimated from distance and your height'; s.textContent = '≈'; return s; }
+
+function renderHistory() {
+    const body = $('historyBody');
+    body.replaceChildren();
+    $('historyEmpty').hidden = sessions.length > 0;
+    const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    sessions.forEach((s) => {
+        const tr = document.createElement('tr');
+        const cell = (content, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.append(...[].concat(content)); tr.append(td); return td; };
+        cell(dateFmt.format(new Date(s.start)));
+        cell(fmtTime(s.durationS));
+        cell(`${(s.distanceM / 1000).toFixed(2)} km`);
+        cell(s.stepsEstimated ? [est(), nf.format(s.steps)] : nf.format(s.steps));
+        cell(nf.format(s.kcal));
+        cell(s.synced ? 'Synced' : 'Waiting', s.synced ? 'synced' : 'waiting');
+        const del = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Delete this walk' });
+        del.addEventListener('click', () => { if (confirm('Delete this walk?')) { sessions = sessions.filter((x) => x !== s); persistSessions(); } });
+        cell(del, 'del');
+        body.append(tr);
+    });
+    $('syncBtn').hidden = !sessions.some((s) => !s.synced);
+    render();
+}
+
+function notice(msg) {
+    const n = $('notice');
+    n.textContent = msg; n.hidden = false;
+    clearTimeout(notice.t); notice.t = setTimeout(() => { n.hidden = true; }, 8000);
+}
+
+// ---------- start ----------
+setInterval(() => { const s = tracker.tick(); if (s) { saveSession(s); store.set('beltline.live', null); } render(); }, 5000);
+renderHistory();
+// Step estimates depend on height: ask once instead of silently using the default.
+if (!store.get('beltline.profile', null)) setTimeout(() => { openSettings(); $('sHeight').select(); }, 300);
+
+const demo = new URLSearchParams(location.search).get('demo');
+if (demo !== null) import('./demo.js').then((m) => { m.attach(tm, { speedup: demo === 'fast' ? 10 : 1 }); notice('Demo mode: simulated treadmill. Remove ?demo from the address to use the real one.'); });
+else if (!Treadmill.available) notice('This browser has no Web Bluetooth. Open Beltline in Chrome or Edge.');
+else tm.autoConnect().then((ok) => { if (!ok && !Treadmill.canRemember) renderSettings(); }).catch(() => {});
+syncHealth(false);

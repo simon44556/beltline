@@ -1,7 +1,9 @@
-# PitPat treadmill controller (Mac)
+# Beltline
 
-Control and monitor a PitPat treadmill / walking pad from a Mac over Bluetooth, in Chrome.
-Based on [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT) (public domain), who reverse-engineered the BLE protocol.
+Control a Bluetooth walking pad or treadmill from a Mac, in Chrome. It shows live speed, time, distance, steps and energy,
+keeps a history of your walks, and sends them to Apple Health through a small iPhone Shortcut.
+
+No install, no build, no account: a static page served on `localhost`.
 
 ## Start
 
@@ -9,61 +11,90 @@ Based on [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT) (public
 ./start.sh
 ```
 
-This serves the folder on `http://localhost:8765` and opens it in Chrome. Stop with Ctrl+C.
-Needs only `python3` (ships with macOS / Xcode CLT). No npm install, no build.
+This opens `http://localhost:8765` in Chrome. Stop with Ctrl+C.
+Use **Chrome or Edge**: Safari and Firefox have no Web Bluetooth.
 
-**Use Chrome or Edge.** Web Bluetooth does not work in Safari or Firefox, and only works on `https://` or `localhost`.
+To try it without a treadmill, open `http://localhost:8765/?demo` (a simulated treadmill; `?demo=fast` runs 10× faster).
+
+## Works with
+
+| Protocol | Treadmills | Status |
+|---|---|---|
+| **PitPat** (BLE service `FBA0`) | Walking pads that use the PitPat app: PitPat T01 (a rebadged Superun BA06), DeerRun models with PitPat | Protocol from [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT); tested by its author |
+| **FTMS** (Bluetooth Fitness Machine Service `1826`) | Treadmills that work with Zwift or Kinomap out of the box, for example UREVO SpaceWalk 3S | Written from the Bluetooth spec; **not yet tested on hardware** |
+
+Quick check: if your treadmill pairs with Zwift or Kinomap directly, it probably speaks FTMS. If it uses the PitPat app,
+it is PitPat. Not supported yet (open-source code exists): KingSmith WalkingPad ([ph4-walkingpad](https://github.com/ph4r05/ph4-walkingpad)),
+Superun pads on service `FFFF` ([hdxsfbr/walkingpad](https://github.com/hdxsfbr/walkingpad)).
+[qdomyos-zwift](https://github.com/cagnulein/qdomyos-zwift) covers many more.
 
 ## First connection
 
-1. Turn the treadmill on. Close the PitPat phone app (or turn off the phone's Bluetooth): the treadmill accepts only one connection.
-2. Mac: System Settings → Bluetooth on. The first time, Chrome asks for Bluetooth permission: allow it.
-3. `./start.sh`, then click **Connect**, pick the treadmill in the Chrome dialog, click **Pair**.
-4. The status chip shows **Stopped**. Speed, distance and steps should update every second or so.
-5. **Start** → treadmill counts down and starts at the slider speed. Try **Speed Up / Down** (±0.1 km/h) and the slider (1–6 km/h).
-6. **Stop** stops the belt. Sessions appear in the **History** tab (stored in this browser's localStorage; Export/Import as JSON).
+1. Turn the treadmill on. Close its phone app, because most treadmills accept only one connection.
+2. Click **Connect**, pick the treadmill, click **Pair**. Allow Bluetooth for Chrome if macOS asks.
+3. The first time, Settings opens: enter your **height** (for step estimates) and **weight** (for energy).
+4. **Start**, then set the speed with **− / +**, the presets, or by clicking or dragging on the belt. **Pause** and **Stop** work as you'd expect.
 
-Troubleshooting: if the device is missing from the list, the phone app is probably still connected. Chrome DevTools console logs every packet (hex), which helps if your model differs.
+### Auto-connect
+
+After the first pairing, Beltline reconnects by itself when the connection drops, as long as the page is open.
+
+To also connect on page load **without clicking**, Chrome needs one setting:
+`chrome://flags` → **Experimental Web Platform features** → Enabled → Relaunch.
+Beltline then finds your treadmill whenever the page is open and the treadmill is on.
+Settings → Treadmill shows which mode is active.
+
+## Steps
+
+Some treadmills (PitPat models included) report 0 steps, and FTMS has no step field at all. When the treadmill reports
+none, Beltline estimates steps from distance and your stride (0.415 × height). Estimated values are marked **≈**.
+Settings → *Steps from* can force either source.
+
+## Apple Health
+
+Choose an iCloud Drive folder in Settings. Each finished walk is written there, and an iPhone Shortcut logs steps,
+distance and active energy into Health. Setup: [docs/apple-health.md](docs/apple-health.md).
+
+## When something looks wrong
+
+Settings → **Debug** shows the last packets from the treadmill, with a Copy button. Paste them into an issue with what
+the treadmill's own display showed. That is enough to fix field offsets for a new model.
 
 ## Files
 
-| File | What |
+| Path | What |
 |---|---|
-| `index.html` | UI (Material Design Lite, vendored) |
-| `treadmill.js` | Bluetooth connection, UI, session history |
-| `protocol.js` | Pure protocol code: packet parsing and command building |
-| `test/` | `node --test` unit tests for the protocol |
-| `vendor/` | Local copies of third-party CSS/JS with SHA-256 hashes |
+| `index.html`, `css/`, `fonts/` | UI (no framework; fonts vendored, see `fonts/README.md`) |
+| `js/app.js` | UI wiring, history, settings |
+| `js/ble.js` | Bluetooth: pick, connect, auto-reconnect, command queue |
+| `js/drivers/` | One file per protocol (`pitpat.js`, `ftms.js`); `parse()` turns packets into one common shape |
+| `js/session.js` | Walk tracking, step and energy estimates (pure, tested) |
+| `js/health.js` | Health export files, iCloud folder access |
+| `js/demo.js` | Simulated treadmill for `?demo` |
+| `test/` | `node --test` (Node 20+) |
 
-## Tests
+Adding a protocol: write `js/drivers/<name>.js` with the same fields as `pitpat.js` (service, characteristics,
+`parse`, `start`, `pause`, `stop`, `setSpeed`), add it to `js/drivers/index.js`, and add tests.
 
-```sh
-node --test
-```
+## Privacy and security
 
-Covers status packet parsing (all states, units, unsigned values), command framing, checksum, speed clamping, and a byte-for-byte match with upstream's packet builder.
+- Everything stays in your browser (localStorage) and in the folder you choose. The page makes no network requests:
+  a Content-Security-Policy blocks them, and all fonts and code are local.
+- Imported history is treated as plain text. The original project inserted it as HTML, which let a crafted file
+  run script; that is fixed here.
 
-## Changes from upstream
+### Review of the upstream code (2026-12-03, PitPat-WebBT commit `17f94a6`)
 
-- **No runtime third-party code.** Upstream loaded MDL, Google Fonts and date-fns from CDNs without integrity checks. MDL is now vendored (`vendor/README.md` has hashes); the other two were removed. A Content-Security-Policy limits scripts to this folder.
-- **History import XSS fixed.** Imported JSON was inserted with `innerHTML`, so a crafted file could run script. Cells now use `textContent`.
-- **Speed Down** stepped by 1.0 km/h while Speed Up stepped by 0.1; both are 0.1 now, and the slider follows the actual target speed.
-- Protocol code moved to `protocol.js` and tested; u32 fields are read unsigned.
+Cloned with `--no-checkout` and read before running anything:
 
-## Security review of upstream (2026-12-03, commit `17f94a6`)
+- 4 files across all history; no other branches, tags or submodules.
+- No git hooks, `package.json`, install scripts, `.vscode` tasks or CI config.
+- No `eval`, encoded strings or network calls in the code.
+- Two findings, both fixed: unpinned CDN scripts, and the history-import XSS.
 
-Cloned with `--no-checkout` and read before running anything.
+The upstream remote is kept for reference (`git fetch upstream`; pushing to it is disabled).
 
-- 4 files in all history (`LICENSE`, `README.md`, `index.html`, `treadmill.js`); no other branches, tags or submodules.
-- No git hooks (samples only), no `package.json` / install scripts, no `.vscode/` tasks, no CI config.
-- No `eval`, `Function`, `atob`, encoded strings, `fetch`/XHR/WebSocket or dynamic imports. All data stays in the browser.
-- Findings: unpinned CDN scripts and the `innerHTML` XSS above, both fixed.
+## Credits
 
-## Pull upstream changes
-
-```sh
-git fetch upstream
-git log --oneline main..upstream/main   # review before merging
-```
-
-Pushing to `upstream` is disabled.
+PitPat protocol reverse-engineered by [Keiran Young](https://github.com/KeiranY/PitPat-WebBT), released into the public domain.
+Beltline is public domain too (Unlicense).

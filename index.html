@@ -2,279 +2,121 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>PitPat Treadmill Control (Web Bluetooth)</title>
-    <!-- MDL CSS & JS -->
-    <!-- Vendored locally (see vendor/README.md): no third-party code is loaded at runtime. -->
-    <link rel="stylesheet" href="vendor/mdl/material.blue-light_blue.min.css">
-    <script defer src="vendor/mdl/material.min.js"></script>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>
-        html, body {
-            height: 100%;
-            width: 100%;
-            box-sizing: border-box;
-        }
-        body {
-            font-family: Arial, sans-serif;
-            margin: 0;
-            background: #f8f9fa;
-            min-height: 100vh;
-            width: 100vw;
-            overflow-x: hidden;
-        }
-        .center-container {
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: flex-start;
-            padding: 2em 0;
-            box-sizing: border-box;
-            width: 100vw;
-            max-width: 100vw;
-        }
-        h1 {
-            margin-top: 0.5em;
-            margin-bottom: 0.5em;
-            font-size: 1.7em;
-            text-align: center;
-            line-height: 1.1;
-            font-weight: 600;
-        }
-        .dashboard {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 1em;
-            margin-bottom: 1em;
-            justify-content: center;
-            width: 100%;
-            max-width: 900px;
-            box-sizing: border-box;
-        }
-        .mdl-card {
-            min-width: 120px;
-            max-width: 260px;
-            flex: 1 1 calc(33.333% - 1em);
-            text-align: center;
-            box-sizing: border-box;
-            padding: 0.35em 0.5em 0.35em 0.5em;
-            margin: 0;
-            min-height: 0;
-            height: auto;
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            align-items: center;
-        }
-        .mdl-card__title {
-            justify-content: center;
-            padding: 0.35em 0 0.2em 0;
-            min-height: unset;
-            text-align: center;
-            width: 100%;
-        }
-        .mdl-card__supporting-text {
-            padding: 0.2em 0 0.35em 0;
-            text-align: center;
-            width: 100%;
-        }
-        .card-title { font-size: 1.05em; color: #888; }
-        .card-value { font-size: 1.5em; margin-top: 0.1em; color: #222; font-weight: 700; }
-        .controls {
-            display: flex;
-            gap: 1em;
-            margin-bottom: 1em;
-            width: 100%;
-            max-width: 600px;
-            justify-content: center;
-            box-sizing: border-box;
-        }
-        .slider-group { margin: 1em 0; width: 100%; max-width: 400px; }
-        .slider-label { margin-bottom: 0.5em; display: block; }
-        #status { margin-top: 1em; text-align: center; }
-        .mdl-slider { width: 100%; max-width: 300px; }
-        .mdl-textfield { flex: 1; }
-        .btn-red {
-            background-color: #d32f2f !important;
-            color: #fff !important;
-        }
-        .btn-green {
-            background-color: #388e3c !important;
-            color: #fff !important;
-        }
-        .btn-red:disabled, .btn-green:disabled {
-            opacity: 0.5 !important;
-            filter: grayscale(30%);
-            cursor: not-allowed !important;
-            box-shadow: none !important;
-        }
-        .chip-connected {
-            background: #388e3c !important;
-            color: #fff !important;
-        }
-        .chip-connecting {
-            background: #fbc02d !important;
-            color: #222 !important;
-        }
-        .chip-disconnected {
-            background: #d32f2f !important;
-            color: #fff !important;
-        }
-        .chip-paused {
-            background: #fbc02d !important;
-            color: #222 !important;
-        }
-        @media (max-width: 900px) {
-            .dashboard { max-width: 100vw; }
-        }
-        @media (max-width: 800px) {
-            .center-container { padding: 0.5em 0; }
-            .dashboard {
-                gap: 0.7em;
-                max-width: 100vw;
-            }
-            .mdl-card {
-                min-width: 0;
-                max-width: 100%;
-                flex: 1 1 calc(50% - 0.7em);
-                padding: 0.25em 0.3em 0.25em 0.3em;
-                min-height: 0;
-                height: auto;
-            }
-            .controls { flex-direction: column; gap: 0.7em; max-width: 100%; }
-            .slider-group { max-width: 100%; }
-        }
-        @media (max-width: 500px) {
-            .center-container { padding: 0.5em 1em; }
-            h1 { font-size: 1.05em; margin-top: 0.3em; margin-bottom: 0.3em; }
-            .card-title { font-size: 1em; }
-            .card-value { font-size: 1.1em; }
-            .mdl-slider { max-width: 100%; }
-            .dashboard { gap: 0.4em; }
-            .mdl-card {
-                padding: 0.15em 0.15em 0.15em 0.15em;
-                min-height: 0;
-                height: auto;
-            }
-            .controls {
-                flex-wrap: wrap;
-                flex-direction: row;
-                gap: 0.4em;
-            }
-            .controls button {
-                flex: 1 1 45%;
-                min-width: 0;
-                max-width: 100%;
-                margin: 0;
-            }
-            .history-table-container {
-                width: 100vw;
-                overflow-x: auto;
-                -webkit-overflow-scrolling: touch;
-                margin-left: -1em;
-                margin-right: -1em;
-            }
-            .mdl-data-table th, .mdl-data-table td {
-                padding: 0.4em 0.3em;
-            }
-        }
-    </style>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'none'">
+    <title>Beltline</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="css/app.css">
+    <script type="module" src="js/app.js"></script>
 </head>
 <body>
-    <div class="mdl-layout mdl-js-layout mdl-layout--fixed-tabs">
-        <header class="mdl-layout__header mdl-layout__header--scroll" style="justify-content:center;display:flex;">
-            <div class="mdl-layout__tab-bar mdl-js-ripple-effect">
-                <a href="#controls-panel" class="mdl-layout__tab is-active">Controls</a>
-                <a href="#history-panel" class="mdl-layout__tab">History</a>
+<header class="bar">
+    <div class="wordmark">Beltline</div>
+    <div class="conn" id="conn" data-state="disconnected">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connText">Not connected</span>
+        <button id="connectBtn" class="btn small">Connect</button>
+    </div>
+    <button id="settingsBtn" class="btn small ghost">Settings</button>
+</header>
+
+<main>
+    <p class="notice" id="notice" hidden></p>
+
+    <section class="console" aria-label="Treadmill control">
+        <div class="speed">
+            <div class="speed-value"><span id="speedNow">–</span><small>km/h</small></div>
+            <div class="speed-sub"><span id="runState">Idle</span> · target <span id="targetText">2.0</span> km/h</div>
+        </div>
+
+        <div class="belt" id="belt" role="slider" aria-label="Target speed" tabindex="0" aria-valuemin="1" aria-valuemax="6" aria-valuenow="2">
+            <div class="belt-fill" id="beltFill"></div>
+            <div class="belt-ticks" id="beltTicks"></div>
+            <div class="belt-marker" id="beltMarker"></div>
+        </div>
+
+        <div class="row presets" id="presets"></div>
+
+        <div class="row controls">
+            <button id="downBtn" class="btn square" aria-label="Slower">−</button>
+            <button id="startBtn" class="btn primary wide">Start</button>
+            <button id="upBtn" class="btn square" aria-label="Faster">+</button>
+        </div>
+        <button id="stopBtn" class="btn stop wide">Stop</button>
+    </section>
+
+    <section class="readout" aria-label="This session">
+        <div class="metric"><span class="label">Time</span><span class="val" id="mTime">0:00</span></div>
+        <div class="metric"><span class="label">Distance</span><span class="val"><span id="mDist">0.00</span><small>km</small></span></div>
+        <div class="metric"><span class="label">Steps</span><span class="val" id="mSteps">0</span></div>
+        <button id="heightBtn" class="linkish" type="button"></button>
+        <div class="metric"><span class="label">Energy</span><span class="val"><span id="mKcal">0</span><small>kcal</small></span></div>
+        <div class="metric"><span class="label">Pace</span><span class="val"><span id="mPace">–</span><small>/km</small></span></div>
+        <p class="today" id="today"></p>
+    </section>
+
+    <section class="history" aria-label="History">
+        <div class="history-head">
+            <h2>Walks</h2>
+            <div class="row">
+                <button id="syncBtn" class="btn small ghost" hidden>Sync to Health</button>
+                <button id="exportBtn" class="btn small ghost">Export</button>
+                <button id="importBtn" class="btn small ghost">Import</button>
+                <input type="file" id="importInput" accept="application/json" hidden>
             </div>
-        </header>
-        <main class="mdl-layout__content">
-            <section class="mdl-layout__tab-panel is-active" id="controls-panel">
-                <div class="center-container">
-                    <div class="controls">
-                        <button id="connectBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect mdl-button--primary">Connect</button>
-                    </div>
-                    <div class="dashboard">
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Speed</span></div>
-                            <div class="mdl-card__supporting-text card-value" id="speed">-</div>
-                        </div>
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Distance</span></div>
-                            <div class="mdl-card__supporting-text card-value" id="distance">-</div>
-                        </div>
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Calories</span></div>
-                            <div class="mdl-card__supporting-text card-value" id="calories">-</div>
-                        </div>
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Steps</span></div>
-                            <div class="mdl-card__supporting-text card-value" id="steps">-</div>
-                        </div>
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Duration</span></div>
-                            <div class="mdl-card__supporting-text card-value" id="duration">-</div>
-                        </div>
-                        <div class="mdl-card mdl-shadow--2dp">
-                            <div class="mdl-card__title"><span class="card-title">Running State</span></div>
-                            <span id="statusChip" class="mdl-chip chip-disconnected" style="vertical-align: middle;"><span class="mdl-chip__text">Disconnected</span></span>
-                        </div>
-                    </div>
-                    <div class="controls">
-                        <button id="startBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect btn-green" disabled>Start</button>
-                        <button id="stopBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect btn-red" disabled>Stop</button>
-                        <button id="speedDownBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect" disabled>Speed Down</button>
-                        <button id="speedUpBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect" disabled>Speed Up</button>
-                    </div>
-                    <div class="slider-group">
-                        <label class="slider-label" for="speedSlider">Set Speed (kph): <span id="sliderValue">0</span></label>
-                        <input type="range" id="speedSlider" min="1" max="6" step="0.1" value="1" class="mdl-slider mdl-js-slider">
-                    </div>
-                </div>
-            </section>
-            <section class="mdl-layout__tab-panel" id="history-panel">
-                <div class="center-container">
-                    <div style="display:flex;justify-content:center;gap:0.5em;margin-bottom:0.5em;width:100%;max-width:700px;">
-                        <button id="exportHistoryBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect">Export</button>
-                        <button id="importHistoryBtn" class="mdl-button mdl-js-button mdl-button--raised mdl-js-ripple-effect">Import</button>
-                        <input type="file" id="importHistoryInput" accept="application/json" style="display:none;" />
-                    </div>
-                    <div class="history-table-container">
-                        <table class="mdl-data-table mdl-js-data-table mdl-shadow--2dp" >
-                            <thead>
-                                <tr>
-                                    <th>Date</th>
-                                    <th>Duration</th>
-                                    <th>Steps</th>
-                                    <th>Calories</th>
-                                    <th>Avg Speed</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody id="historyTableBody">
-                                <!-- Sessions will be injected here -->
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            </section>
-        </main>
-    </div>
-    <!-- Loading Overlay -->
-    <div id="loadingOverlay" style="display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(255,255,255,0.7);z-index:9999;align-items:center;justify-content:center;">
-        <div class="mdl-spinner mdl-js-spinner is-active" style="width:64px;height:64px;"></div>
-    </div>
-    <!-- Countdown Overlay -->
-    <div id="countdownOverlay" style="display:none;position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(33,33,33,0.85);z-index:10000;align-items:center;justify-content:center;opacity:1;transition:opacity 0.5s;">
-        <span id="countdownNumber" style="color:#fff;font-size:6em;font-weight:bold;transition:transform 0.3s, opacity 0.3s;">3</span>
-    </div>
-    <!-- Snackbar for toast messages -->
-    <div id="snackbar" class="mdl-js-snackbar mdl-snackbar">
-        <div class="mdl-snackbar__text"></div>
-        <button class="mdl-snackbar__action" type="button"></button>
-    </div>
-    <script src="protocol.js"></script>
-    <script src="treadmill.js"></script>
+        </div>
+        <table>
+            <thead><tr><th>Date</th><th>Time</th><th>Distance</th><th>Steps</th><th>kcal</th><th>Health</th><th></th></tr></thead>
+            <tbody id="historyBody"></tbody>
+        </table>
+        <p class="empty" id="historyEmpty">No walks yet. Start the belt and your first walk shows up here.</p>
+    </section>
+</main>
+
+<dialog id="settings">
+    <form method="dialog" class="settings">
+        <h2>Settings</h2>
+
+        <fieldset>
+            <legend>You</legend>
+            <p class="hint">Height sets the stride used to estimate steps when the treadmill does not count them. Weight only affects energy (kcal).</p>
+            <label>Height <span><input id="sHeight" autofocus type="number" min="100" max="230" step="1"> cm</span></label>
+            <label>Weight (optional, for kcal) <span><input id="sWeight" type="number" min="30" max="250" step="1"> kg</span></label>
+            <label>Steps from
+                <select id="sSteps">
+                    <option value="auto">Treadmill, estimate if it reports none</option>
+                    <option value="device">Treadmill only</option>
+                    <option value="estimate">Estimate from distance and height</option>
+                </select>
+            </label>
+            <label>Speed limit <span><input id="sMax" type="number" min="1" max="20" step="0.5"> km/h</span></label>
+        </fieldset>
+
+        <fieldset>
+            <legend>Apple Health</legend>
+            <p class="hint" id="healthStatus">No folder chosen.</p>
+            <div class="row">
+                <button type="button" id="healthPick" class="btn small">Choose iCloud folder</button>
+                <button type="button" id="healthClear" class="btn small ghost">Remove</button>
+            </div>
+            <p class="hint">Pick a folder inside iCloud Drive, for example <b>iCloud Drive › Beltline</b>. Then set up the iPhone Shortcut: <a href="docs/apple-health.md" target="_blank">docs/apple-health.md</a>.</p>
+        </fieldset>
+
+        <fieldset>
+            <legend>Treadmill</legend>
+            <p class="hint" id="autoHint"></p>
+            <button type="button" id="forgetBtn" class="btn small ghost">Forget this treadmill</button>
+        </fieldset>
+
+        <fieldset>
+            <legend>Debug</legend>
+            <p class="hint">Last packets from the treadmill. Copy them when steps or distance look wrong.</p>
+            <pre id="packets" class="packets"></pre>
+            <button type="button" id="copyPackets" class="btn small ghost">Copy</button>
+        </fieldset>
+
+        <div class="row end"><button class="btn primary">Done</button></div>
+    </form>
+</dialog>
 </body>
 </html>

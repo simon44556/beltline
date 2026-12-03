@@ -1,0 +1,8 @@
+{
+  "name": "beltline",
+  "private": true,
+  "type": "module",
+  "description": "Control a Bluetooth walking pad / treadmill from Chrome on a Mac",
+  "scripts": { "start": "./start.sh", "test": "node --test" },
+  "license": "Unlicense"
+}
