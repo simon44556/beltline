@@ -16,7 +16,7 @@ test('rejects short packets', () => assert.equal(pitpat.parse(new Uint8Array(30)
 
 test('parses a running metric status packet', () => {
     const r = pitpat.parse(status({ speed: 3500, distance: 1234, steps: 1520, calories: 87, durationMs: 905000, flags: 0x08 }));
-    assert.deepEqual(r, { state: 'running', kph: 3.5, distanceM: 1234, steps: 1520, kcal: 87, elapsedS: 905, heartRate: null });
+    assert.deepEqual(r, { state: 'running', kph: 3.5, distanceM: 1234, steps: 1520, kcal: 87, elapsedS: 905, heartRate: null, targetKph: 0 });
 });
 
 test('decodes states; imperial converted to km', () => {
@@ -45,4 +45,19 @@ test('command bytes, checksum, clamping, profile weight', () => {
     assert.equal(pitpat.stop()[12], 0);
     const fast = packet('set_speed', 99);
     assert.equal((fast[6] << 8) | fast[7], 6000);
+});
+
+// Real packet from a "Mindtree-HID" walking pad (66 bytes), 2026-12-03, walking at 2.4 km/h.
+const MINDTREE = '67 41 00 09 60 09 60 00 00 03 e7 00 00 00 00 00 00 00 00 90 00 1d bd 48 0f 25 08 17 70 00 05 0b 00 00 00 00 00 00 00 00 24 04 d5 08 5f 00 00 09 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 3d 43';
+
+test('Mindtree-HID 66-byte packet: steps at offset 43, target speed at 5', () => {
+    const bytes = Uint8Array.from(MINDTREE.split(' '), (h) => parseInt(h, 16));
+    const r = pitpat.parse(bytes);
+    assert.equal(r.state, 'running');
+    assert.equal(r.kph, 2.4);
+    assert.equal(r.targetKph, 2.4);
+    assert.equal(r.distanceM, 999);
+    assert.equal(r.kcal, 144);
+    assert.equal(r.elapsedS, 1949);
+    assert.equal(r.steps, 2143);
 });

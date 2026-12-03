@@ -23,7 +23,7 @@ Walk history is stored per address: the website and `localhost` each keep their 
 
 | Protocol | Treadmills | Status |
 |---|---|---|
-| **PitPat** (BLE service `FBA0`) | Walking pads that use the PitPat app: PitPat T01 (a rebadged Superun BA06), DeerRun models with PitPat | Protocol from [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT); tested by its author |
+| **PitPat** (BLE service `FBA0`) | Walking pads that use the PitPat app: PitPat T01 (a rebadged Superun BA06), DeerRun models with PitPat. **Tested: a pad advertising as "Mindtree-HID"** (speed, distance, time, kcal and real step count) | Protocol from [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT); extended for 66-byte status packets |
 | **FTMS** (Bluetooth Fitness Machine Service `1826`) | Treadmills that work with Zwift or Kinomap out of the box, for example UREVO SpaceWalk 3S | Written from the Bluetooth spec; **not yet tested on hardware** |
 
 Quick check: if your treadmill pairs with Zwift or Kinomap directly, it probably speaks FTMS. If it uses the PitPat app,
@@ -65,7 +65,8 @@ ends the Bluetooth connection.
 
 ## Steps
 
-Some treadmills (PitPat models included) report 0 steps, and FTMS has no step field at all. When the treadmill reports
+Most PitPat pads count steps themselves (Beltline reads them from either known packet layout). Some report 0,
+and FTMS has no step field at all. When the treadmill reports
 none, Beltline estimates steps from distance and your stride (0.415 × height). Estimated values are marked **≈**.
 Settings → *Steps from* can force either source.
 
