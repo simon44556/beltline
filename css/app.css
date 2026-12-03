@@ -146,3 +146,5 @@ select { max-width: 300px; }
 #speedNow.dim { color: var(--ink-3); }
 .connect-panel { display: grid; gap: var(--s2); }
 .conn .btn.primary { padding: 7px 16px; }
+tr.live td { color: var(--accent); }
+tr.live td.del button { color: var(--accent); text-decoration: underline; }

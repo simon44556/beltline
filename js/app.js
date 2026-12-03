@@ -23,7 +23,6 @@ const tm = new Treadmill(drivers, { profile: () => profile });
 const tracker = new SessionTracker();
 tracker.profile = profile;
 tracker.restore(store.get('beltline.live', null));
-if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) { saveSession(tracker.finish(profile)); store.set('beltline.live', null); } // too old to continue
 
 // ---------- speed range ----------
 const range = () => {
@@ -55,7 +54,7 @@ tm.addEventListener('reading', (e) => {
     const done = tracker.update(reading, profile, tm.name);
     if (done) saveSession(done);
     store.set('beltline.live', tracker.toJSON());
-    render();
+    renderHistory();
 });
 tm.addEventListener('drop', () => {
     reading = null;
@@ -183,6 +182,7 @@ function openSettings() {
     $('sSteps').value = profile.stepSource;
     $('sMax').value = profile.maxKph;
     $('packets').textContent = packets.join('\n') || 'Nothing received yet.';
+    $('storageStatus').textContent = storageStatus();
     renderSettings();
     $('settings').showModal();
 }
@@ -292,9 +292,11 @@ function est() { const s = document.createElement('span'); s.className = 'est'; 
 function renderHistory() {
     const body = $('historyBody');
     body.replaceChildren();
-    $('historyEmpty').hidden = sessions.length > 0;
     const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    sessions.forEach((s) => {
+    const live = tracker.live(profile);
+    const rows = live ? [{ ...live, live: true }, ...sessions] : sessions;
+    $('historyEmpty').hidden = rows.length > 0;
+    rows.forEach((s) => {
         const tr = document.createElement('tr');
         const cell = (content, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.append(...[].concat(content)); tr.append(td); return td; };
         cell(dateFmt.format(new Date(s.start)));
@@ -302,6 +304,19 @@ function renderHistory() {
         cell(`${(s.distanceM / 1000).toFixed(2)} km`);
         cell(s.stepsEstimated ? [est(), nf.format(s.steps)] : nf.format(s.steps));
         cell(nf.format(s.kcal));
+        if (s.live) {
+            cell('In progress', 'waiting');
+            const save = Object.assign(document.createElement('button'), { textContent: 'Save now', title: 'End this walk and save it' });
+            save.addEventListener('click', () => {
+                const done = tracker.finish(profile);
+                store.set('beltline.live', tracker.toJSON());
+                if (done) saveSession(done); else { notice('Walk too short to keep (under 15 s).'); renderHistory(); }
+            });
+            cell(save, 'del');
+            tr.className = 'live';
+            body.append(tr);
+            return;
+        }
         cell(s.synced ? 'Synced' : 'Waiting', s.synced ? 'synced' : 'waiting');
         const del = Object.assign(document.createElement('button'), { textContent: '✕', title: 'Delete this walk' });
         del.addEventListener('click', () => { if (confirm('Delete this walk?')) { sessions = sessions.filter((x) => x !== s); persistSessions(); } });
@@ -312,6 +327,15 @@ function renderHistory() {
     render();
 }
 
+function storageStatus() {
+    let ok = false;
+    try { localStorage.setItem('beltline.test', '1'); ok = localStorage.getItem('beltline.test') === '1'; localStorage.removeItem('beltline.test'); } catch {}
+    const n = (store.get('beltline.sessions', []) || []).length;
+    return ok
+        ? `Storage works: ${n} saved walk${n === 1 ? '' : 's'}${tracker.active ? ', 1 in progress' : ''}.`
+        : 'This browser is not saving data for this site (private window, or site data blocked). Walks are lost on refresh.';
+}
+
 function notice(msg) {
     const n = $('notice');
     n.textContent = msg; n.hidden = false;
@@ -319,6 +343,8 @@ function notice(msg) {
 }
 
 // ---------- start ----------
+// A walk left open by a closed/reloaded page and too old to continue: save it now (after setup, so render works).
+if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) { saveSession(tracker.finish(profile)); store.set('beltline.live', tracker.toJSON()); }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
 setInterval(() => { const s = tracker.tick(); if (s) { saveSession(s); store.set('beltline.live', null); } render(); }, 5000);
@@ -331,3 +357,4 @@ if (demo !== null) import('./demo.js').then((m) => { m.attach(tm, { speedup: dem
 else if (!Treadmill.available) notice('This browser has no Web Bluetooth. Open Beltline in Chrome or Edge.');
 else tm.autoConnect().then((ok) => { if (!ok && !Treadmill.canRemember) renderSettings(); }).catch(() => {});
 syncHealth(false);
+if (storageStatus().startsWith('This browser')) notice(storageStatus());
