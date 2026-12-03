@@ -61,3 +61,9 @@ test('Mindtree-HID 66-byte packet: steps at offset 43, target speed at 5', () =>
     assert.equal(r.elapsedS, 1949);
     assert.equal(r.steps, 2143);
 });
+
+test('0x66 packets (device ID text at 32-47) are not read as steps', () => {
+    const b = Uint8Array.from(MINDTREE.split(' '), (h) => parseInt(h, 16));
+    b[0] = 0x66; b[43] = 0x55; b[44] = 0x73; // ASCII where 0x67 packets keep steps
+    assert.equal(pitpat.parse(b).steps, 0);
+});

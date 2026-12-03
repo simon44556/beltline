@@ -34,7 +34,8 @@ export const pitpat = {
             distanceM: u32(7) * toKm,   // treadmill reports 1/1000 of the display unit
             // Steps: upstream's 31-byte packets carry them at 14. The 66-byte packets (e.g. "Mindtree-HID")
             // leave 14 at zero and count steps at 43-44 instead. If neither has any, the app estimates.
-            steps: u32(14) || (bytes.length >= 46 ? u16(43) : 0),
+            // (only in status packets starting 0x67; 0x66 packets carry a device ID string there)
+            steps: u32(14) || (bytes.length >= 46 && bytes[0] === 0x67 ? u16(43) : 0),
             targetKph: bytes.length >= 7 ? (u16(5) / 1000) * toKm : null,
             kcal: u16(18),
             elapsedS: Math.round(u32(20) / 1000),

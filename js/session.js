@@ -123,7 +123,10 @@ export class SessionTracker {
         s.devKcal += delta('kcal');
         // Estimated steps at the speed actually walked (stride depends on speed).
         const kph = reading.kph || p.kph || 0;
-        s.estSteps = (s.estSteps || 0) + (dM > 0 ? dM / strideFor(kph, profile) : 0);
+        if (dM > 0) {
+            s.estSteps = (s.estSteps || 0) + dM / strideFor(kph, profile);
+            s.estM = (s.estM || 0) + dM; // distance the estimate covers
+        }
         if (reading.state === 'running') {
             s.movingS += reading.elapsedS != null && p.elapsedS != null ? dElapsed : dt;
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
@@ -233,8 +236,14 @@ export function repairSteps(x, profile = {}) {
 function summarize(s, endAt, profile) {
     // Default: estimate. Many walking pads have no step sensor; their "count" is a guess of their own.
     const mode = profile.stepSource || 'estimate';
-    // Older saved walks have no estSteps: fall back to distance at normal pace.
-    const est = s.estSteps != null ? Math.round(s.estSteps) : estimateSteps(s.distanceM, profile.heightCm);
+    // Distance not yet covered by the per-second estimate (walks started in an older version) is
+    // estimated at the walk's average speed.
+    const durS = Math.max(1, s.movingS || 0);
+    const avgKph = s.distanceM / durS * 3.6 || REF_KPH;
+    // estM is newer than estSteps: when missing, infer the distance those steps covered.
+    const coveredM = s.estM ?? (s.estSteps ? s.estSteps * strideFor(avgKph, profile) : 0);
+    const uncovered = Math.max(0, s.distanceM - coveredM);
+    const est = Math.round((s.estSteps || 0) + (uncovered > 1 ? uncovered / strideFor(avgKph, profile) : 0));
     const useDevice = mode === 'device' || (mode === 'auto' && s.devSteps > 0);
     const durationS = Math.round(s.movingS);
     return {

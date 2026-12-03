@@ -204,3 +204,22 @@ test('calibration from a counted minute scales the stride', () => {
     assert.equal(calibrationFactor(2.4, 5, 195), null);      // not a real count
     assert.equal(calibrationFactor(2.4, 400, 195), null);    // impossible stride
 });
+
+test('walk restored from an older version: distance before the estimator still gets steps', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.profile = { heightCm: 195 };
+    // saved by an older version: 500 m walked, no estSteps / estM
+    t.restore({ s: { startedAt: now(), lastAt: now(), device: '', distanceM: 500, devSteps: 0, devKcal: 0, estKcal: 0, movingS: 667, pausedAt: null, stoppedAt: null },
+        prev: { state: 'running', kph: 2.7, distanceM: 500, steps: 0, kcal: 0, elapsedS: 667 } });
+    now.add(667); t.update(R('running', 2.7, 1000, 0, 0, 1334));
+    const s = t.live({ heightCm: 195 });
+    assert.ok(Math.abs(s.steps - Math.round(1000 / strideM(195, 2.7))) <= 3, `steps ${s.steps}`);
+});
+
+test('walk with estSteps but no estM (version in between) is not double counted', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.restore({ s: { startedAt: now(), lastAt: now(), device: '', distanceM: 1010, devSteps: 0, estSteps: 900, devKcal: 0, estKcal: 0, movingS: 1538, pausedAt: null, stoppedAt: null }, prev: null });
+    const s = t.live({ heightCm: 195 });
+    const expected = Math.round(1010 / strideM(195, 1010 / 1538 * 3.6));
+    assert.ok(Math.abs(s.steps - expected) <= 3, `steps ${s.steps} vs ${expected}`);
+});
