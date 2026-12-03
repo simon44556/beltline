@@ -15,6 +15,11 @@ export function attach(tm, { speedup = 1 } = {}) {
         if (name === 'setSpeed') sim.target = kph;
     };
     tm.setState('connected');
+    // Simulated treadmill remote, for testing from the console: beltlineRemote('start') / ('speed', 3.5)
+    window.beltlineRemote = (what, kph) => {
+        if (what === 'start') { sim.state = 'running'; sim.target = 1.5; }
+        if (what === 'speed') sim.target = kph;
+    };
     setInterval(() => {
         const dt = speedup;
         if (sim.state === 'running') {

@@ -60,19 +60,24 @@ tm.addEventListener('state', (e) => {
 });
 tm.addEventListener('reading', (e) => {
     clearTimeout(dropTimer);
+    const prevState = reading?.state;
     reading = e.detail;
-    // After Start: many pads ignore the start speed and begin at their minimum. Send the remembered
-    // speed once the belt runs, and retry for a while, instead of adopting the start speed as target.
-    if (startPending) {
-        const off = Math.abs((reading.kph ?? 0) - startPending.kph) > 0.05;
-        if (!off || Date.now() - startPending.at > 20000) startPending = null;
-        else if (reading.state === 'running' && Date.now() - startPending.sentAt > 2500) {
-            startPending.sentAt = Date.now();
-            tm.command('setSpeed', startPending.kph);
-        }
+    // The belt just started, from Beltline, the treadmill's remote or after a power cycle. Pads start at
+    // their own default speed (often 1.0-1.5): bring the belt to the remembered speed. Only a known
+    // non-running state counts, so reconnecting to a belt that is already running changes nothing.
+    if (reading.state === 'running' && prevState && prevState !== 'running' && !startPending) {
+        startPending = { kph: target, at: Date.now(), sentAt: 0 };
+    }
+    if (startPending && reading.state === 'running') {
+        const now = Date.now(), kph = reading.kph ?? 0;
+        startPending.startKph ??= kph;
+        const lo = Math.min(startPending.startKph, startPending.kph) - 0.05, hi = Math.max(startPending.startKph, startPending.kph) + 0.05;
+        if (Math.abs(kph - startPending.kph) <= 0.05 || now - startPending.at > 20000) startPending = null;          // there, or give up
+        else if (kph < lo || kph > hi) { startPending = null; lastUserSpeedAt = 0; }                                // changed on the remote: follow it
+        else if (now - startPending.sentAt > 2500) { startPending.sentAt = now; tm.command('setSpeed', startPending.kph); } // still at start speed or ramping
     }
     // Follow speed changes made on the treadmill's own remote, and remember them.
-    else if (reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
+    if (!startPending && reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
         target = clamp(reading.kph);
         store.set('beltline.target', target);
     }
