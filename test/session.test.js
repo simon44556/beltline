@@ -223,3 +223,11 @@ test('walk with estSteps but no estM (version in between) is not double counted'
     const expected = Math.round(1010 / strideM(195, 1010 / 1538 * 3.6));
     assert.ok(Math.abs(s.steps - expected) <= 3, `steps ${s.steps} vs ${expected}`);
 });
+
+test('repairs an estimated walk that missed part of its distance', () => {
+    const w = { durationS: 1620, distanceM: 1070, steps: 1132, avgKph: 2.38, stepsEstimated: true };
+    assert.equal(repairSteps(w, { heightCm: 195 }), true);
+    assert.ok(Math.abs(w.steps - Math.round(1070 / strideM(195, 2.38))) <= 1, `steps ${w.steps}`);
+    const fine = { durationS: 1620, distanceM: 1070, steps: 2050, avgKph: 2.38, stepsEstimated: true };
+    assert.equal(repairSteps(fine, { heightCm: 195 }), false);
+});

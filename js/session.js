@@ -227,8 +227,13 @@ export function repairSteps(x, profile = {}) {
         return true;
     }
     const secs = Math.max(1, x.durationS || 0);
-    if (!(x.steps > MAX_STEPS_PER_S * secs + 20)) return false;
-    x.steps = estimateSteps(x.distanceM, profile.heightCm, x.avgKph || REF_KPH);
+    const model = Math.round(x.distanceM / strideFor(x.avgKph || REF_KPH, profile));
+    // Too many: the old counter bug. Too few for an estimate (stride over 1.3× the model): part of the
+    // walk was recorded by a version that did not estimate it.
+    const tooMany = x.steps > MAX_STEPS_PER_S * secs + 20;
+    const tooFew = x.stepsEstimated && x.distanceM > 100 && x.steps < model / 1.3;
+    if (!tooMany && !tooFew) return false;
+    x.steps = model;
     x.stepsEstimated = true;
     return true;
 }

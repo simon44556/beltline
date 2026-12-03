@@ -553,7 +553,7 @@ function notice(msg) {
         store.set('beltline.live', tracker.toJSON());
         if (tracker.active) saveLive();
         store.set('beltline.sessions', sessions);
-        setTimeout(() => notice(`Fixed the step count of ${fixed} walk${fixed > 1 ? 's' : ''} (treadmill counter glitch). Steps rebuilt from distance and speed, marked ≈.`), 500);
+        setTimeout(() => notice(`Recalculated the steps of ${fixed} walk${fixed > 1 ? 's' : ''} from distance and speed (recorded by an older version).`), 500);
     }
 }
 // A walk left open by a closed/reloaded page and too old to continue: save it now (after setup, so render works).
