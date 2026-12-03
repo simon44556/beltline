@@ -1,9 +1,8 @@
 // treadmill.js - JavaScript logic for PitPat Treadmill Control Dashboard
 
 // --- Bluetooth UUIDs ---
-const SERVICE_UUID = "0000fba0-0000-1000-8000-00805f9b34fb";
-const NOTIFY_CHAR_UUID = "0000fba2-0000-1000-8000-00805f9b34fb";
-const WRITE_CHAR_UUID = "0000fba1-0000-1000-8000-00805f9b34fb";
+// Protocol lives in protocol.js (loaded first): PITPAT, parseNotification, makePacket, toHex.
+const { SERVICE_UUID, NOTIFY_CHAR_UUID, WRITE_CHAR_UUID } = PITPAT;
 
 // --- UI Elements ---
 const connectBtn = document.getElementById('connectBtn');
@@ -68,21 +67,27 @@ function renderSessionTable() {
         }
         let dateStr = '-';
         if (typeof s.date === 'number' || typeof s.date === 'string') {
-            dateStr = dateFns.formatRelative(new Date(s.date), new Date());
+            const d = new Date(s.date);
+            if (!isNaN(d)) dateStr = d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
         }
+        // Build cells with textContent: imported history files must never be able to inject HTML/script.
         const tr = document.createElement('tr');
-        tr.innerHTML = `
-            <td>${dateStr}</td>
-            <td>${formatDuration(s.duration)}</td>
-            <td>${s.steps}</td>
-            <td>${s.calories}</td>
-            <td>${avgSpeedDisplay}</td>
-            <td><button class="mdl-button mdl-js-button mdl-button--icon" title="Delete" onclick="window.deleteSessionFromTable(${i})"><i class="material-icons">delete</i></button></td>
-        `;
+        for (const text of [dateStr, formatDuration(Number(s.duration) || 0), s.steps, s.calories, avgSpeedDisplay]) {
+            const td = document.createElement('td');
+            td.textContent = text ?? '-';
+            tr.appendChild(td);
+        }
+        const td = document.createElement('td');
+        const btn = document.createElement('button');
+        btn.className = 'mdl-button mdl-js-button mdl-button--icon';
+        btn.title = 'Delete';
+        btn.textContent = '✕';
+        btn.addEventListener('click', () => deleteSession(i));
+        td.appendChild(btn);
+        tr.appendChild(td);
         historyTableBody.appendChild(tr);
     });
 }
-window.deleteSessionFromTable = deleteSession;
 
 // --- State ---
 let device = null;
@@ -286,7 +291,8 @@ function handleNotification(event) {
     }
     console.log("Payload (hex):", hexStr.join(" "));
     // Parse treadmill data from value (see treadmill_data.py for structure)
-    if (value.byteLength < 31) {
+    const parsed = parseNotification(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+    if (!parsed) {
         treadmillData = {
             speed: "-",
             distance: "-",
@@ -303,30 +309,15 @@ function handleNotification(event) {
         }
         return;
     }
-    // Helper to read unsigned int from bytes
-    function u16(offset) {
-        return (value.getUint8(offset) << 8) | value.getUint8(offset + 1);
-    }
-    function u32(offset) {
-        return (value.getUint8(offset) << 24) | (value.getUint8(offset + 1) << 16) | (value.getUint8(offset + 2) << 8) | value.getUint8(offset + 3);
-    }
-    // Parse fields
-    const current_speed = u16(3);
-    const distance = u32(7);
-    const calories = (value.getUint8(18) << 8) | value.getUint8(19);
-    const steps = u32(14);
-    const duration = u32(20);
-    const flags = value.getUint8(26);
-    const unit_mode = (flags & 128) === 128 ? 1 : 0;
-    const running_state_bits = flags & 24;
-    let running_state = 3;
-    if (running_state_bits === 24) running_state = 0;
-    else if (running_state_bits === 8) running_state = 1;
-    else if (running_state_bits === 16) running_state = 2;
-    else running_state = 3;
-    const statusArr = ["Starting", "Running", "Paused", "Stopped"];
-    const speed_unit = unit_mode === 1 ? "mph" : "kph";
-    const distance_unit = unit_mode === 1 ? "mi" : "km";
+    const current_speed = parsed.speed;
+    const distance = parsed.distance;
+    const calories = parsed.calories;
+    const steps = parsed.steps;
+    const duration = parsed.durationMs;
+    const running_state = parsed.runningState;
+    const statusArr = PITPAT.STATES;
+    const speed_unit = parsed.speedUnit;
+    const distance_unit = parsed.distanceUnit;
     treadmillData = {
         speed: (current_speed / 1000).toFixed(2) + " " + speed_unit,
         distance: (distance / 1000).toFixed(2) + " " + distance_unit,
@@ -420,42 +411,14 @@ async function sendCommand(packet) {
     }
 }
 
-// --- Command Packet Generators (see treadmill_controller.py) ---
-/**
- * Constructs a treadmill command packet.
- * @param {string} type - Command type: "start", "pause", "stop", or "set_speed".
- * @param {number} [speed=1000] - Target speed in treadmill units (integer, 1000 = 1.00 kph, range: 1000 to 6000).
- * @returns {Uint8Array} The command packet.
- */
-function makePacket(type, speed = 1000) {
-    // type: "start", "pause", "stop", "set_speed"
-    // Implements the protocol from treadmill_controller.py
-    let arr = new Uint8Array(23);
-    arr[0] = 0x6A; // START_BYTE
-    arr[1] = 0x17; // LENGTH
-    // arr[2-5] = 0 (reserved)
-    arr[6] = (speed >> 8) & 0xFF;
-    arr[7] = speed & 0xFF;
-    arr[8] = type === "set_speed" ? 5 : 1; // magical_i11: 5 for set_speed, 1 for others
-    arr[9] = 0; // incline
-    arr[10] = 80; // weight (default)
-    arr[11] = 0; // reserved
-    // Command byte (kph): 4=start/set, 2=pause, 0=stop
-    let cmd = type === "pause" ? 2 : type === "stop" ? 0 : 4;
-    arr[12] = cmd & 0xF7; // kph mode (bit 3 = 0)
-    // User ID (8 bytes, default 58965456623)
-    let userId = 58965456623n;
-    for (let i = 0; i < 8; ++i) {
-        arr[13 + i] = Number((userId >> BigInt(56 - i * 8)) & 0xFFn);
-    }
-    // Checksum: XOR of bytes 1 to 20
-    let checksum = 0;
-    for (let i = 1; i <= 20; ++i) {
-        checksum ^= arr[i];
-    }
-    arr[21] = checksum;
-    arr[22] = 0x43; // END_BYTE
-    return arr;
+
+// Single place that changes target speed: clamps, keeps slider in sync, queues the packet.
+function setTargetSpeed(speed) {
+    curTargetSpeed = clampSpeed(speed);
+    speedSlider.value = (curTargetSpeed / 1000).toFixed(1);
+    if (speedSlider.MaterialSlider) speedSlider.MaterialSlider.change(speedSlider.value);
+    sliderValue.textContent = speedSlider.value;
+    send_data(makePacket("set_speed", curTargetSpeed));
 }
 
 // --- UI Event Handlers ---
@@ -509,14 +472,12 @@ stopBtn.addEventListener('click', () => {
 
 speedUpBtn.addEventListener('click', () => {
     if (!connected) return;
-    curTargetSpeed = Math.min(curTargetSpeed + 100, 6000);
-    send_data(makePacket("set_speed", curTargetSpeed));
+    setTargetSpeed(curTargetSpeed + 100);
 });
 
 speedDownBtn.addEventListener('click', () => {
     if (!connected) return;
-    curTargetSpeed = Math.max(curTargetSpeed - 1000, 1000);
-    send_data(makePacket("set_speed", curTargetSpeed));
+    setTargetSpeed(curTargetSpeed - 100); // upstream stepped down by 1.0 kph; now symmetric 0.1
 });
 
 speedSlider.addEventListener('input', () => {
@@ -524,8 +485,7 @@ speedSlider.addEventListener('input', () => {
 });
 speedSlider.addEventListener('change', () => {
     if (!connected) return;
-    curTargetSpeed = Math.round(parseFloat(speedSlider.value) * 1000);
-    send_data(makePacket("set_speed", curTargetSpeed));
+    setTargetSpeed(parseFloat(speedSlider.value) * 1000);
 });
 
 // --- Initialize ---
