@@ -51,16 +51,13 @@ tm.addEventListener('reading', (e) => {
     if (reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
         target = clamp(reading.kph);
     }
-    const done = tracker.update(reading, profile, tm.name);
-    if (done) saveSession(done);
-    store.set('beltline.live', tracker.toJSON());
-    renderHistory();
+    walkStep(() => tracker.update(reading, profile, tm.name));
 });
 tm.addEventListener('drop', () => {
     reading = null;
-    // Give auto-reconnect two minutes before closing the walk.
+    // Give auto-reconnect a few minutes before closing the walk.
     clearTimeout(dropTimer);
-    dropTimer = setTimeout(() => { const s = tracker.finish(profile); if (s) saveSession(s); store.set('beltline.live', null); render(); }, STOP_GRACE_S * 1000);
+    dropTimer = setTimeout(() => walkStep(() => tracker.finish(profile)), STOP_GRACE_S * 1000);
     render();
 });
 tm.addEventListener('raw', (e) => logPacket('←', e.detail.bytes));
@@ -84,10 +81,7 @@ $('startBtn').addEventListener('click', () => {
 });
 $('stopBtn').addEventListener('click', () => {
     tm.command('stop');
-    const s = tracker.requestEnd(); // a Stop pressed here really ends the walk
-    if (s) saveSession(s);
-    store.set('beltline.live', tracker.toJSON());
-    render();
+    walkStep(() => tracker.requestEnd()); // a Stop pressed here really ends the walk
 });
 $('upBtn').addEventListener('click', () => setTarget(target + range().step));
 $('downBtn').addEventListener('click', () => setTarget(target - range().step));
@@ -107,25 +101,47 @@ belt.addEventListener('keydown', (e) => {
 });
 
 // ---------- history & Health ----------
-function saveSession(s) {
-    if (!s) return;
-    sessions.unshift(s);
-    persistSessions();
-    syncHealth(false);
+// Every walk is a record in `sessions` from its first second (inProgress: true), updated on every
+// reading, so a refresh, crash or closed tab never loses it. Finishing a walk just replaces the record.
+function walkStep(fn) {
+    const before = tracker.live(profile)?.id;
+    const done = fn();
+    if (done) closeRecord(done.id, done);
+    else if (before && !tracker.active) closeRecord(before, null); // ended but too short to keep
+    else saveLive();
+    store.set('beltline.live', tracker.toJSON());
+    renderHistory();
+    return done;
+}
+
+function saveLive() {
+    const live = tracker.live(profile);
+    if (!live) return;
+    const rec = { ...live, inProgress: true };
+    const i = sessions.findIndex((x) => x.id === rec.id);
+    if (i >= 0) sessions[i] = rec; else sessions.unshift(rec);
+    store.set('beltline.sessions', sessions);
+}
+
+function closeRecord(id, done) {
+    sessions = sessions.filter((x) => x.id !== id);
+    if (done) sessions = [{ ...done, inProgress: false }, ...sessions].sort((a, b) => b.start - a.start);
+    store.set('beltline.sessions', sessions);
+    if (done) syncHealth(false);
 }
 function persistSessions() { store.set('beltline.sessions', sessions); renderHistory(); }
 
 async function syncHealth(ask) {
     if (!health.supported) return;
     try {
-        const r = await health.syncSessions(sessions, { ask, markSynced: (id) => { const s = sessions.find((x) => x.id === id); if (s) s.synced = true; } });
+        const r = await health.syncSessions(sessions.filter((x) => !x.inProgress), { ask, markSynced: (id) => { const s = sessions.find((x) => x.id === id); if (s) s.synced = true; } });
         if (r.written) { persistSessions(); if (ask) notice(`${r.written} walk${r.written > 1 ? 's' : ''} written to the Health folder.`); }
     } catch (err) { notice(`Health sync failed: ${err.message}`); }
     renderHistory();
     renderSettings();
 }
 $('syncBtn').addEventListener('click', async () => {
-    if (!health.supported) return sessions.filter((s) => !s.synced).forEach(health.downloadRecord);
+    if (!health.supported) return sessions.filter((s) => !s.synced && !s.inProgress).forEach(health.downloadRecord);
     if (!(await health.getFolder())) return openSettings();
     syncHealth(true);
 });
@@ -282,7 +298,7 @@ function render() {
 
     // today
     const day = new Date().toDateString();
-    const todays = sessions.filter((s) => new Date(s.start).toDateString() === day).concat(live ? [live] : []);
+    const todays = sessions.filter((s) => new Date(s.start).toDateString() === day); // includes the walk in progress
     const steps = todays.reduce((a, s) => a + (s.steps || 0), 0), km = todays.reduce((a, s) => a + (s.distanceM || 0), 0) / 1000;
     $('today').textContent = todays.length ? `Today: ${nf.format(steps)} steps · ${km.toFixed(2)} km · ${todays.length} walk${todays.length > 1 ? 's' : ''}` : '';
 }
@@ -293,10 +309,8 @@ function renderHistory() {
     const body = $('historyBody');
     body.replaceChildren();
     const dateFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    const live = tracker.live(profile);
-    const rows = live ? [{ ...live, live: true }, ...sessions] : sessions;
-    $('historyEmpty').hidden = rows.length > 0;
-    rows.forEach((s) => {
+    $('historyEmpty').hidden = sessions.length > 0;
+    sessions.forEach((s) => {
         const tr = document.createElement('tr');
         const cell = (content, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.append(...[].concat(content)); tr.append(td); return td; };
         cell(dateFmt.format(new Date(s.start)));
@@ -304,13 +318,12 @@ function renderHistory() {
         cell(`${(s.distanceM / 1000).toFixed(2)} km`);
         cell(s.stepsEstimated ? [est(), nf.format(s.steps)] : nf.format(s.steps));
         cell(nf.format(s.kcal));
-        if (s.live) {
+        if (s.inProgress) {
             cell('In progress', 'waiting');
             const save = Object.assign(document.createElement('button'), { textContent: 'Save now', title: 'End this walk and save it' });
             save.addEventListener('click', () => {
-                const done = tracker.finish(profile);
-                store.set('beltline.live', tracker.toJSON());
-                if (done) saveSession(done); else { notice('Walk too short to keep (under 15 s).'); renderHistory(); }
+                if (!tracker.active || tracker.live(profile)?.id !== s.id) { closeRecord(s.id, { ...s, inProgress: false }); return renderHistory(); }
+                if (!walkStep(() => tracker.finish(profile))) notice('Walk too short to keep (under 15 s).');
             });
             cell(save, 'del');
             tr.className = 'live';
@@ -323,7 +336,7 @@ function renderHistory() {
         cell(del, 'del');
         body.append(tr);
     });
-    $('syncBtn').hidden = !sessions.some((s) => !s.synced);
+    $('syncBtn').hidden = !sessions.some((s) => !s.synced && !s.inProgress);
     render();
 }
 
@@ -344,10 +357,14 @@ function notice(msg) {
 
 // ---------- start ----------
 // A walk left open by a closed/reloaded page and too old to continue: save it now (after setup, so render works).
-if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) { saveSession(tracker.finish(profile)); store.set('beltline.live', tracker.toJSON()); }
+if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) walkStep(() => tracker.finish(profile));
+// A record left "in progress" that the tracker no longer knows (lost state): keep it as a finished walk.
+const liveId = tracker.live(profile)?.id;
+for (const x of sessions) if (x.inProgress && x.id !== liveId) x.inProgress = false;
+store.set('beltline.sessions', sessions);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 
-setInterval(() => { const s = tracker.tick(); if (s) { saveSession(s); store.set('beltline.live', null); } render(); }, 5000);
+setInterval(() => { if (tracker.active) walkStep(() => tracker.tick()); else render(); }, 5000);
 renderHistory();
 // Step estimates depend on height: ask once instead of silently using the default.
 if (!store.get('beltline.profile', null)) setTimeout(() => { openSettings(); $('sHeight').select(); }, 300);
