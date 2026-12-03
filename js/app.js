@@ -20,6 +20,7 @@ let sessions = store.get('beltline.sessions', null) ?? migrateUpstreamHistory();
 let reading = null;
 let target = store.get('beltline.target', 2.0);
 let lastUserSpeedAt = 0;
+let startPending = null; // { kph, at, sentAt }: speed to reach after Start
 let dropTimer = null;
 const packets = [];
 let openWalk = null; // id of the walk whose detail is shown
@@ -42,6 +43,7 @@ function setTarget(kph, send = true) {
     target = clamp(kph);
     store.set('beltline.target', target);
     lastUserSpeedAt = Date.now();
+    if (startPending) startPending.kph = target;
     if (send && reading?.state === 'running') tm.command('setSpeed', target);
     render();
 }
@@ -54,9 +56,20 @@ tm.addEventListener('state', (e) => {
 tm.addEventListener('reading', (e) => {
     clearTimeout(dropTimer);
     reading = e.detail;
-    // Follow speed changes made on the treadmill's own remote.
-    if (reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
+    // After Start: many pads ignore the start speed and begin at their minimum. Send the remembered
+    // speed once the belt runs, and retry for a while, instead of adopting the start speed as target.
+    if (startPending) {
+        const off = Math.abs((reading.kph ?? 0) - startPending.kph) > 0.05;
+        if (!off || Date.now() - startPending.at > 20000) startPending = null;
+        else if (reading.state === 'running' && Date.now() - startPending.sentAt > 2500) {
+            startPending.sentAt = Date.now();
+            tm.command('setSpeed', startPending.kph);
+        }
+    }
+    // Follow speed changes made on the treadmill's own remote, and remember them.
+    else if (reading.state === 'running' && reading.kph > 0 && Date.now() - lastUserSpeedAt > 4000 && Math.abs(reading.kph - target) > 0.05) {
         target = clamp(reading.kph);
+        store.set('beltline.target', target);
     }
     walkStep(() => tracker.update(reading, profile, tm.name));
 });
@@ -84,8 +97,15 @@ $('connectBtn').addEventListener('click', async () => {
 });
 $('startBtn').addEventListener('click', () => {
     if (reading?.state === 'running') tm.command('pause');
-    else tm.command('start', target);
+    else startBelt(target);
 });
+
+/** Start (or resume) the belt and make sure it ends up at `kph`. */
+function startBelt(kph) {
+    startPending = { kph, at: Date.now(), sentAt: Date.now() };
+    lastUserSpeedAt = Date.now();
+    tm.command('start', kph);
+}
 $('stopBtn').addEventListener('click', () => {
     tm.command('stop');
     walkStep(() => tracker.requestEnd()); // a Stop pressed here really ends the walk
@@ -372,7 +392,7 @@ function startProgram(id, minutes) {
     if (tracker.s) tracker.s.program = `${PROGRAMS[id].name} ${minutes} min`;
     pendingProgramName = `${PROGRAMS[id].name} ${minutes} min`;
     store.set('beltline.program', program);
-    if (reading?.state !== 'running') tm.command('start', plan[0][1]);
+    if (reading?.state !== 'running') startBelt(plan[0][1]);
     runProgram();
     renderProgramBar();
     renderLiveChart();

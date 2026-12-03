@@ -9,7 +9,7 @@ export function attach(tm, { speedup = 1 } = {}) {
     tm.pick = tm.autoConnect = async () => true;
     tm.disconnect = async () => {};
     tm.command = (name, kph) => {
-        if (name === 'start') { sim.state = 'running'; sim.target = kph; }
+        if (name === 'start') { sim.state = 'running'; sim.target = pitpat.minKph; } // like many pads: start speed is ignored
         if (name === 'pause') sim.state = 'paused';
         if (name === 'stop') Object.assign(sim, { state: 'stopped', kph: 0, distanceM: 0, elapsedS: 0, kcal: 0 });
         if (name === 'setSpeed') sim.target = kph;
