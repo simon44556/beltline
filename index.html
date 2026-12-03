@@ -93,17 +93,27 @@
 
         <fieldset>
             <legend>You</legend>
-            <p class="hint">Height sets the starting stride for step estimates, used only when the treadmill does not count steps. Weight only affects energy (kcal).</p>
+            <p class="hint">Steps are estimated from the distance walked, your speed and your height. Weight only affects energy (kcal).</p>
             <label>Height <span><input id="sHeight" autofocus type="number" min="100" max="230" step="1"> cm</span></label>
             <label>Weight (optional, for kcal) <span><input id="sWeight" type="number" min="30" max="250" step="1"> kg</span></label>
             <label>Steps from
                 <select id="sSteps">
-                    <option value="auto">Treadmill, estimate if it reports none</option>
-                    <option value="device">Treadmill only</option>
-                    <option value="estimate">Estimate from distance and height</option>
+                    <option value="estimate">Estimate from distance and speed (recommended)</option>
+                    <option value="auto">Treadmill's number, estimate if it has none</option>
+                    <option value="device">Treadmill's number only</option>
                 </select>
             </label>
             <p class="hint" id="strideInfo"></p>
+            <p class="hint">Calibrate: walk one minute, count every step (both feet), enter it here.</p>
+            <div class="row">
+                <input id="calSteps" type="number" min="20" max="250" placeholder="steps" aria-label="Steps counted in one minute">
+                <span class="hint">steps in 1 min at</span>
+                <input id="calKph" type="number" min="0.5" max="12" step="0.1" aria-label="Speed during the count">
+                <span class="hint">km/h</span>
+                <button type="button" id="calBtn" class="btn small">Calibrate</button>
+                <button type="button" id="calReset" class="btn small ghost">Reset</button>
+            </div>
+            <p class="hint" id="calResult"></p>
             <label>Speed limit <span><input id="sMax" type="number" min="1" max="20" step="0.5"> km/h</span></label>
         </fieldset>
 

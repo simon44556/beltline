@@ -1,8 +1,9 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker, StrideCalibration, strideM, timeAtSpeed, repairSteps, STOP_GRACE_S } from './session.js';
+import { SessionTracker, strideM, strideFor, calibrationFactor, timeAtSpeed, repairSteps, STOP_GRACE_S } from './session.js';
 import * as health from './health.js';
+import { PROGRAMS, buildPlan, planAt } from './programs.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -11,7 +12,10 @@ const store = {
 };
 
 // ---------- state ----------
-let profile = { heightCm: 175, weightKg: 80, stepSource: 'auto', maxKph: 6, ...store.get('beltline.profile', {}) };
+let profile = { heightCm: 175, weightKg: 80, stepSource: 'estimate', maxKph: 6, strideFactor: 1, ...store.get('beltline.profile', {}) };
+// v2: steps come from Beltline's estimate by default (walking pads without a step sensor only guess).
+if (!profile.v2) { if (profile.stepSource === 'auto') profile.stepSource = 'estimate'; profile.v2 = true; if (store.get('beltline.profile', null)) store.set('beltline.profile', profile); }
+try { localStorage.removeItem('beltline.stride'); } catch {} // learned-from-treadmill stride is no longer used
 let sessions = store.get('beltline.sessions', null) ?? migrateUpstreamHistory();
 let reading = null;
 let target = store.get('beltline.target', 2.0);
@@ -19,13 +23,12 @@ let lastUserSpeedAt = 0;
 let dropTimer = null;
 const packets = [];
 let openWalk = null; // id of the walk whose detail is shown
-let program = null;  // running program: { plan: [[t, kph]], ... }
+let program = store.get('beltline.program', null); // running program: { id, minutes, seed, base, startS, plan, lastIndex }
+let pendingProgramName = program ? `${PROGRAMS[program.id]?.name} ${program.minutes} min` : null;
 
 const tm = new Treadmill(drivers, { profile: () => profile });
 const tracker = new SessionTracker();
 tracker.profile = profile;
-const calib = new StrideCalibration(store.get('beltline.stride', null)); // your stride per speed, learned from the treadmill
-tracker.calib = calib;
 tracker.restore(store.get('beltline.live', null));
 
 // ---------- speed range ----------
@@ -46,7 +49,7 @@ function setTarget(kph, send = true) {
 // ---------- Bluetooth events ----------
 tm.addEventListener('state', (e) => {
     if (e.detail.state === 'connected') store.set('beltline.deviceName', tm.name);
-    render(); renderSettings();
+    render(); renderSettings(); if (!program) renderProgramBar();
 });
 tm.addEventListener('reading', (e) => {
     clearTimeout(dropTimer);
@@ -114,7 +117,8 @@ function walkStep(fn) {
     else if (before && !tracker.active) closeRecord(before, null); // ended but too short to keep
     else saveLive();
     store.set('beltline.live', tracker.toJSON());
-    store.set('beltline.stride', calib);
+    if (done || (before && !tracker.active)) endProgram(null);
+    else runProgram();
     renderHistory();
     return done;
 }
@@ -217,6 +221,8 @@ $('settings').addEventListener('close', () => {
         weightKg: +$('sWeight').value || 80,
         stepSource: $('sSteps').value,
         maxKph: +$('sMax').value || 6,
+        strideFactor: profile.strideFactor || 1,
+        v2: true,
     };
     tracker.profile = profile;
     store.set('beltline.profile', profile);
@@ -300,9 +306,8 @@ function render() {
     $('mDist').textContent = ((live?.distanceM || 0) / 1000).toFixed(2);
     $('mSteps').replaceChildren(...(live?.stepsEstimated && live.steps ? [est(), nf.format(live.steps)] : [nf.format(live?.steps || 0)]));
     $('heightBtn').textContent = live && !live.stepsEstimated && live.steps > 0
-        ? 'Steps counted by the treadmill'
-        : calib.list().length ? 'Steps estimated from your learned stride · Settings'
-        : `Steps estimated for ${profile.heightCm} cm height · Adjust`;
+        ? 'Steps reported by the treadmill · Settings'
+        : `Estimated from distance and speed, ${profile.heightCm} cm${profile.strideFactor !== 1 ? ', calibrated' : ''} · Adjust`;
     $('mKcal').textContent = nf.format(live?.kcal || 0);
     $('mPace').textContent = live?.distanceM > 20 ? fmtPace(live.durationS / (live.distanceM / 1000)) : '--:--';
 
@@ -351,9 +356,76 @@ function speedChart(pts, { plan = null, height = 90 } = {}) {
 function renderLiveChart() {
     const live = tracker.live(profile);
     const box = $('liveChart');
-    const plan = program?.plan || null;
+    const plan = program ? program.plan.map(([t, v]) => [t + program.startS, v]) : null;
     if (!live && !plan) { box.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Your speed over this walk shows here once the belt starts.' })); return; }
     box.replaceChildren(speedChart(live?.samples || [], { plan, height: 110 }));
+}
+
+// ---------- programs ----------
+function startProgram(id, minutes) {
+    if (tm.state !== 'connected') return notice('Connect the treadmill first.');
+    const r = range();
+    const seed = Math.floor(Math.random() * 1e9);
+    const plan = buildPlan(id, { baseKph: target, minKph: r.min, maxKph: r.max, minutes, seed });
+    const live = tracker.live(profile);
+    program = { id, minutes, seed, base: target, startS: live?.durationS || 0, plan, lastIndex: -1 };
+    if (tracker.s) tracker.s.program = `${PROGRAMS[id].name} ${minutes} min`;
+    pendingProgramName = `${PROGRAMS[id].name} ${minutes} min`;
+    store.set('beltline.program', program);
+    if (reading?.state !== 'running') tm.command('start', plan[0][1]);
+    runProgram();
+    renderProgramBar();
+    renderLiveChart();
+}
+
+
+function runProgram() {
+    if (!program) return renderProgramBar();
+    const live = tracker.live(profile);
+    if (tracker.s && !tracker.s.program && pendingProgramName) tracker.s.program = pendingProgramName; // walk began after Start program
+    const t = (live?.durationS || 0) - program.startS;
+    const pos = planAt(program.plan, Math.max(0, t));
+    if (pos.done) { notice(`${PROGRAMS[program.id].name} done. Keep walking, or press Stop.`); return endProgram(); }
+    if (pos.index !== program.lastIndex && reading?.state === 'running') {
+        program.lastIndex = pos.index;
+        store.set('beltline.program', program);
+        setTarget(pos.kph); // sends to the treadmill
+    }
+    renderProgramBar(pos, t);
+}
+
+function endProgram() {
+    program = null;
+    pendingProgramName = null;
+    store.set('beltline.program', null);
+    renderProgramBar();
+}
+
+function renderProgramBar(pos = null, t = 0) {
+    const bar = $('programBar');
+    bar.replaceChildren();
+    if (program) {
+        const p = pos || planAt(program.plan, 0);
+        const left = p.nextAt != null ? fmtTime(Math.max(0, p.nextAt - t)) : '';
+        const status = Object.assign(document.createElement('span'), { className: 'program-status' });
+        status.append(Object.assign(document.createElement('b'), { textContent: PROGRAMS[program.id].name }),
+            ` · ${p.label} ${p.kph.toFixed(1)} km/h` + (p.nextAt != null ? ` · next ${p.nextLabel.toLowerCase()} ${p.nextKph.toFixed(1)} in ${left}` : ''));
+        const stop = Object.assign(document.createElement('button'), { className: 'btn small ghost', textContent: 'End program', type: 'button' });
+        stop.addEventListener('click', () => { endProgram(); renderLiveChart(); });
+        bar.append(status, stop);
+        return;
+    }
+    const sel = document.createElement('select');
+    sel.setAttribute('aria-label', 'Program');
+    for (const [id, p] of Object.entries(PROGRAMS)) sel.append(Object.assign(document.createElement('option'), { value: id, textContent: p.name, title: p.about }));
+    const mins = document.createElement('select');
+    mins.setAttribute('aria-label', 'Length');
+    for (const m of [20, 30, 45, 60]) mins.append(Object.assign(document.createElement('option'), { value: m, textContent: `${m} min`, selected: m === 30 }));
+    const go = Object.assign(document.createElement('button'), { className: 'btn small', textContent: 'Start program', type: 'button' });
+    go.disabled = tm.state !== 'connected';
+    go.title = `Speeds around your current target (${target.toFixed(1)} km/h), ±1 km/h`;
+    go.addEventListener('click', () => startProgram(sel.value, +mins.value));
+    bar.append(sel, mins, go);
 }
 
 // Detail row: speed over time and time spent at each speed.
@@ -380,6 +452,7 @@ function walkDetail(s) {
             ` ${fmtTime(r.seconds)} · ${(r.distanceM / 1000).toFixed(2)} km · ${s.stepsEstimated ? '≈' : ''}${nf.format(Math.round(r.steps))} steps`);
         list.append(row);
     }
+    if (s.program) td.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: `Program: ${s.program}` }));
     td.append(chart, list);
     return tr;
 }
@@ -432,14 +505,28 @@ function renderHistory() {
 }
 
 function renderStride() {
-    const learned = calib.list();
-    const h = +$('sHeight').value || profile.heightCm;
-    const model = [2, 3, 4, 5].map((v) => `${v} km/h ${strideM(h, v).toFixed(2)} m`).join(' · ');
-    $('strideInfo').textContent = learned.length
-        ? `Your stride, learned from the treadmill: ${learned.map((x) => `${x.kph.toFixed(1)} km/h ${x.strideM.toFixed(2)} m`).join(' · ')}. Used for estimates at those speeds.`
-        : `Estimated stride for your height: ${model}. Beltline learns your real stride while the treadmill counts steps.`;
+    const p = { heightCm: +$('sHeight').value || profile.heightCm, strideFactor: profile.strideFactor };
+    const list = [2, 3, 4, 5].map((v) => `${v} km/h ${strideFor(v, p).toFixed(2)} m`).join(' · ');
+    $('strideInfo').textContent = `Your stride: ${list}.` + (profile.strideFactor !== 1 ? ` Calibrated (×${profile.strideFactor.toFixed(2)}).` : '');
+    $('calKph').placeholder = (reading?.kph || target).toFixed(1);
 }
 $('sHeight').addEventListener('input', renderStride);
+$('calBtn').addEventListener('click', () => {
+    const kph = +$('calKph').value || reading?.kph || target;
+    const h = +$('sHeight').value || profile.heightCm;
+    const f = calibrationFactor(kph, +$('calSteps').value, h);
+    if (!f) { $('calResult').textContent = 'That does not look right: walk a full minute and count every step (both feet).'; return; }
+    profile = { ...profile, strideFactor: f };
+    store.set('beltline.profile', profile); tracker.profile = profile;
+    $('calResult').textContent = `Saved. Your stride at ${kph.toFixed(1)} km/h: ${strideFor(kph, profile).toFixed(2)} m.`;
+    renderStride();
+});
+$('calReset').addEventListener('click', () => {
+    profile = { ...profile, strideFactor: 1 };
+    store.set('beltline.profile', profile); tracker.profile = profile;
+    $('calResult').textContent = 'Calibration removed.';
+    renderStride();
+});
 
 function storageStatus() {
     let ok = false;
@@ -479,6 +566,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 
 setInterval(() => { if (tracker.active) walkStep(() => tracker.tick()); else render(); }, 5000);
 renderHistory();
+renderProgramBar();
 // Step estimates depend on height: ask once instead of silently using the default.
 if (!store.get('beltline.profile', null)) setTimeout(() => { openSettings(); $('sHeight').select(); }, 300);
 

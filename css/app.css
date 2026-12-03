@@ -163,3 +163,7 @@ tr.detail td { padding: var(--s3) 0 var(--s4); }
 .live { grid-column: 1 / -1; }
 .speedchart .plan { fill: none; stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .speedchart .now { stroke: var(--ink); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+#programBar select { padding: 5px 6px; }
+.program-status { color: var(--ink-2); font-size: 14px; }
+.program-status b { color: var(--accent); }

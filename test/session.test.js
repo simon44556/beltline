@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, timeAtSpeed, repairSteps, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
+import { SessionTracker, estimateSteps, estimateKcal, strideM, strideFor, calibrationFactor, timeAtSpeed, repairSteps, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
+
+const DEVICE = { stepSource: 'auto' }; // tests of the treadmill's own step counter
 
 function clock() { let t = 1_700_000_000_000; const now = () => t; now.add = (s) => { t += s * 1000; }; return now; }
 const R = (state, kph, distanceM, steps, kcal, elapsedS) => ({ state, kph, distanceM, steps, kcal, elapsedS });
@@ -17,7 +19,7 @@ test('walk with device steps: start, run, stop → one session', () => {
     for (let i = 1; i <= 60; i++) { now.add(10); t.update(R('running', 3, i * 8.3, i * 11, Math.floor(i / 4), i * 10)); }
     now.add(1);
     assert.equal(t.requestEnd(), null);            // belt still running: wait for it to stop
-    const s = t.update(R('stopped', 0, 498, 660, 15, 600), {}, 'PitPat-T01');
+    const s = t.update(R('stopped', 0, 498, 660, 15, 600), DEVICE, 'PitPat-T01');
     assert.equal(s.durationS, 600);
     assert.equal(s.distanceM, 498);
     assert.equal(s.steps, 660);
@@ -45,7 +47,7 @@ test('counter reset mid-walk (reconnect) keeps totals', () => {
     now.add(300); t.update(R('running', 3, 250, 300, 0, 300));
     now.add(10); t.update(R('running', 3, 10, 12, 0, 10)); // counters restarted
     now.add(290); t.update(R('running', 3, 250, 300, 0, 300));
-    const s = t.finish({});
+    const s = t.finish(DEVICE);
     assert.equal(s.distanceM, 500);
     assert.equal(s.steps, 600);
     assert.equal(s.durationS, 600);
@@ -81,7 +83,7 @@ test('treadmill stops by itself (page refresh): walk stays open, restart continu
     now.add(30); t.update(R('running', 3, 0, 0, 0, 0));
     now.add(60); t.update(R('running', 3, 50, 70, 1, 60));
     t.requestEnd();
-    const s = t.update(R('stopped', 0, 50, 70, 1, 60));
+    const s = t.update(R('stopped', 0, 50, 70, 1, 60), DEVICE);
     assert.equal(s.distanceM, 100);
     assert.equal(s.steps, 140);
     assert.equal(s.durationS, 120);
@@ -112,7 +114,7 @@ test('page reload: restored walk continues from saved state', () => {
 test('opening the page mid-walk takes the treadmill totals', () => {
     const now = clock(), t = new SessionTracker({ now });
     t.update(R('running', 3, 400, 520, 12, 480));
-    const live = t.live({});
+    const live = t.live(DEVICE);
     assert.equal(live.distanceM, 400);
     assert.equal(live.steps, 520);
     assert.equal(live.durationS, 480);
@@ -125,31 +127,11 @@ test('stride model: shorter steps when walking slowly', () => {
     assert.ok(strideM(195, 2) < strideM(195, 3) && strideM(195, 3) < strideM(195, 5));
 });
 
-test('learns stride from treadmill steps and uses it when steps go missing', () => {
-    const now = clock(), calib = new StrideCalibration();
-    const a = new SessionTracker({ now }); a.calib = calib;
-    a.update(R('running', 2.5, 0, 0, 0, 0));
-    for (let i = 1; i <= 300; i++) { now.add(1); a.update(R('running', 2.5, i * 0.7, Math.round(i * 1.4), 0, i)); } // 0.5 m steps
-    assert.ok(Math.abs(calib.stride(2.5) - 0.5) < 0.01);
-    assert.equal(calib.stride(4), null);                           // no data for that speed yet
-    const restored = new StrideCalibration(JSON.parse(JSON.stringify(calib)));
 
-    const b = new SessionTracker({ now }); b.calib = restored; b.profile = { heightCm: 195 };
-    b.update(R('running', 2.5, 0, 0, 0, 0));
-    now.add(600); b.update(R('running', 2.5, 500, 0, 0, 600));
-    const s = b.finish({ heightCm: 195 });
-    assert.equal(s.stepsEstimated, true);
-    assert.equal(s.steps, 1000);                                   // 500 m / learned 0.5 m
-});
-
-test('calibration ignores counter resets and junk', () => {
-    const c = new StrideCalibration();
-    c.add(2.5, 5, 0); c.add(2.5, 500, 900); c.add(0, 1, 2); c.add(2.5, -1, 2);
-    assert.deepEqual(c.list(), []);
-});
 
 test('speed changes are recorded: time, distance and steps per speed', () => {
     const now = clock(), t = new SessionTracker({ now });
+    t.profile = DEVICE;
     let d = 0, st = 0, el = 0;
     const walk = (kph, seconds, stepsPerS) => {
         for (let i = 0; i < seconds; i++) { now.add(1); el += 1; d += kph / 3.6; st += stepsPerS; t.update(R('running', kph, d, Math.round(st), 0, el)); }
@@ -179,7 +161,7 @@ test('noisy step counter: dips and a spike do not inflate steps (Mindtree-HID bu
         if (i === 300) reported += 40000;         // one-packet garbage spike
         t.update(R('running', 2.4, Math.round(d), reported, 140, el));
     }
-    const s = t.live({});
+    const s = t.live(DEVICE);
     assert.ok(Math.abs(s.steps - Math.round(2000 + 600 * 1.3)) <= 5, `steps ${s.steps}`);
     assert.equal(s.durationS, 2400);
 });
@@ -189,7 +171,7 @@ test('a new counter level that holds is accepted without adding the jump', () =>
     t.update(R('running', 3, 0, 0, 0, 0));
     for (let i = 1; i <= 10; i++) { now.add(1); t.update(R('running', 3, i, i * 1.4, 0, i)); }
     for (let i = 11; i <= 20; i++) { now.add(1); t.update(R('running', 3, i, 50000 + i * 1.4, 0, i)); } // counter jumped and stays
-    const s = t.live({});
+    const s = t.live(DEVICE);
     assert.ok(s.steps < 40, `steps ${s.steps}`);
 });
 
@@ -203,4 +185,22 @@ test('repairs walks inflated by the old counter bug', () => {
     const live = { movingS: 1182, distanceM: 750, devSteps: 46605 };
     assert.equal(repairSteps(live, { heightCm: 195 }), true);
     assert.ok(live.devSteps < 1600 && live.stepsRepaired);
+});
+
+test('steps default to the estimate, even when the treadmill reports a number', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.profile = { heightCm: 195 };
+    t.update(R('running', 2.4, 0, 0, 0, 0));
+    now.add(600); t.update(R('running', 2.4, 400, 999, 0, 600));
+    const s = t.finish({ heightCm: 195 });
+    assert.equal(s.stepsEstimated, true);
+    assert.equal(s.steps, Math.round(400 / strideM(195, 2.4)));
+});
+
+test('calibration from a counted minute scales the stride', () => {
+    // 195 cm at 2.4 km/h: model 0.52 m. Counting 90 steps in a minute means 40 m / 90 = 0.444 m.
+    const f = calibrationFactor(2.4, 90, 195);
+    assert.ok(Math.abs(strideFor(2.4, { heightCm: 195, strideFactor: f }) - 0.444) < 0.005);
+    assert.equal(calibrationFactor(2.4, 5, 195), null);      // not a real count
+    assert.equal(calibrationFactor(2.4, 400, 195), null);    // impossible stride
 });

@@ -31,43 +31,22 @@ export function estimateSteps(distanceM, heightCm, kph = REF_KPH) {
 }
 
 /**
- * Personal stride per 0.5 km/h speed band, learned while the treadmill reports real steps.
- * Plain data ({ buckets: { "2.5": { m, steps } } }) so it can be stored as JSON.
+ * Stride to use for estimates: the model for this height and speed, times the user's calibration
+ * factor (from counting their own steps for a minute, see calibrationFactor).
  */
-export class StrideCalibration {
-    constructor(data) { this.buckets = data?.buckets ? { ...data.buckets } : {}; }
-    static key(kph) { return (Math.round(kph * 2) / 2).toFixed(1); }
-
-    /** Feed one reading's deltas. Ignores noise and counter resets. */
-    add(kph, dM, dSteps) {
-        if (!(kph >= 0.5) || !(dM >= 0) || !(dSteps > 0) || dSteps > 20 || dM > 20) return;
-        const b = (this.buckets[StrideCalibration.key(kph)] ??= { m: 0, steps: 0 });
-        b.m += dM;
-        b.steps += dSteps;
-    }
-
-    /** Learned stride for this speed, or null when the band has too little data. */
-    stride(kph) {
-        const b = this.buckets[StrideCalibration.key(kph)];
-        if (!b || b.steps < 200) return null;
-        const v = b.m / b.steps;
-        return v >= 0.2 && v <= 1.3 ? v : null;
-    }
-
-    /** Learned bands, for display: [{ kph, strideM, steps }]. */
-    list() {
-        return Object.entries(this.buckets)
-            .map(([k, b]) => ({ kph: +k, strideM: b.steps ? b.m / b.steps : 0, steps: b.steps }))
-            .filter((x) => x.steps >= 200)
-            .sort((a, b) => a.kph - b.kph);
-    }
-
-    toJSON() { return { buckets: this.buckets }; }
+export function strideFor(kph, profile = {}) {
+    return strideM(profile.heightCm, kph) * (profile.strideFactor || 1);
 }
 
-/** Stride to use for estimates: the user's learned value for this speed, else the model. */
-export function strideFor(kph, profile = {}, calib = null) {
-    return calib?.stride(kph) ?? strideM(profile.heightCm, kph);
+/**
+ * Calibration from a real count: the user walked `kph` for `seconds` and counted `steps`.
+ * Returns the factor between their real stride and the model (clamped to 0.6-1.6), or null.
+ */
+export function calibrationFactor(kph, steps, heightCm, seconds = 60) {
+    if (!(kph > 0) || !(steps > 10)) return null;
+    const real = (kph / 3.6) * seconds / steps;
+    const f = real / strideM(heightCm, kph);
+    return f >= 0.6 && f <= 1.6 ? +f.toFixed(3) : null;
 }
 
 /**
@@ -85,7 +64,6 @@ export class SessionTracker {
         this.s = null;     // active session accumulator
         this.prev = null;  // previous reading
         this.endRequested = false; // user pressed Stop: end on the next non-running reading
-        this.calib = null;         // optional StrideCalibration, fed while the treadmill counts steps
     }
 
     get active() { return !!this.s; }
@@ -145,8 +123,7 @@ export class SessionTracker {
         s.devKcal += delta('kcal');
         // Estimated steps at the speed actually walked (stride depends on speed).
         const kph = reading.kph || p.kph || 0;
-        s.estSteps = (s.estSteps || 0) + (dM > 0 ? dM / strideFor(kph, profile, this.calib) : 0);
-        if (this.calib && !resets.steps && !resets.distanceM) this.calib.add(kph, dM, dSteps);
+        s.estSteps = (s.estSteps || 0) + (dM > 0 ? dM / strideFor(kph, profile) : 0);
         if (reading.state === 'running') {
             s.movingS += reading.elapsedS != null && p.elapsedS != null ? dElapsed : dt;
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
@@ -160,7 +137,7 @@ export class SessionTracker {
         this.prev = next;
 
         const stopped = reading.state === 'stopped' || reading.state === 'idle';
-        if (stopped && this.endRequested) return this.finish();
+        if (stopped && this.endRequested) return this.finish(profile);
         if (stopped && s.stoppedAt == null) s.stoppedAt = t;
         return null;
     }
@@ -254,7 +231,8 @@ export function repairSteps(x, profile = {}) {
 }
 
 function summarize(s, endAt, profile) {
-    const mode = profile.stepSource || 'auto';
+    // Default: estimate. Many walking pads have no step sensor; their "count" is a guess of their own.
+    const mode = profile.stepSource || 'estimate';
     // Older saved walks have no estSteps: fall back to distance at normal pace.
     const est = s.estSteps != null ? Math.round(s.estSteps) : estimateSteps(s.distanceM, profile.heightCm);
     const useDevice = mode === 'device' || (mode === 'auto' && s.devSteps > 0);
@@ -271,6 +249,7 @@ function summarize(s, endAt, profile) {
         kcalEstimated: !(s.devKcal > 0),
         avgKph: durationS > 0 ? +(s.distanceM / durationS * 3.6).toFixed(2) : 0,
         device: s.device,
+        program: s.program || null,
         // timeline plus a closing point with the final totals, so the last speed segment counts
         samples: (s.samples || []).concat(s.samples?.length
             ? [[durationS, s.samples[s.samples.length - 1][1], Math.round(s.distanceM), s.devSteps, Math.round(s.estSteps || 0)]]

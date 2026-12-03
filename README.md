@@ -21,15 +21,19 @@ Walk history is stored per address: the website and `localhost` each keep their 
 
 ## Works with
 
-| Protocol | Treadmills | Status |
+| Treadmill | Protocol | Status |
 |---|---|---|
-| **PitPat** (BLE service `FBA0`) | Walking pads that use the PitPat app: PitPat T01 (a rebadged Superun BA06), DeerRun models with PitPat. **Tested: a pad advertising as "Mindtree-HID"** (speed, distance, time, kcal and real step count) | Protocol from [KeiranY/PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT); extended for 66-byte status packets |
-| **FTMS** (Bluetooth Fitness Machine Service `1826`) | Treadmills that work with Zwift or Kinomap out of the box, for example UREVO SpaceWalk 3S | Written from the Bluetooth spec; **not yet tested on hardware** |
+| **DeerRun walking pad** ([amazon.de B0H715D22G](https://www.amazon.de/dp/B0H715D22G)), shows up as **Mindtree-HID** | PitPat (`FBA0`) | **Tested**: connect, start/pause/stop, speed, distance, time, kcal |
+| Other DeerRun pads that use the PitPat app | PitPat (`FBA0`) | Should work (same protocol; [qdomyos-zwift](https://github.com/cagnulein/qdomyos-zwift) supports DeerRun via PitPat) |
+| PitPat T01 (a rebadged Superun BA06) | PitPat (`FBA0`) | Works with the original [PitPat-WebBT](https://github.com/KeiranY/PitPat-WebBT) this is based on |
+| Treadmills that pair with Zwift or Kinomap directly, e.g. UREVO SpaceWalk 3S | FTMS (`1826`) | Written from the Bluetooth spec, **not yet tested** |
 
-Quick check: if your treadmill pairs with Zwift or Kinomap directly, it probably speaks FTMS. If it uses the PitPat app,
-it is PitPat. Not supported yet (open-source code exists): KingSmith WalkingPad ([ph4-walkingpad](https://github.com/ph4r05/ph4-walkingpad)),
+Rule of thumb: if the treadmill uses the **PitPat app**, it speaks PitPat. If it works with Zwift or Kinomap
+out of the box, it probably speaks FTMS. Tried another model? Open an issue with the name and the packets from
+Settings → Debug.
+
+Not supported yet (open-source code exists): KingSmith WalkingPad ([ph4-walkingpad](https://github.com/ph4r05/ph4-walkingpad)),
 Superun pads on service `FFFF` ([hdxsfbr/walkingpad](https://github.com/hdxsfbr/walkingpad)).
-[qdomyos-zwift](https://github.com/cagnulein/qdomyos-zwift) covers many more.
 
 ## First connection
 
@@ -72,16 +76,26 @@ ends the Bluetooth connection.
 
 ## Steps
 
-Most PitPat pads count steps themselves, and Beltline uses that count. Beltline reads it from either known
-packet layout. When a treadmill reports no steps (some models; FTMS has no step field), Beltline estimates
-them second by second from the distance walked and your stride at that speed. Estimated values are marked **≈**.
+Steps are **estimated from the distance walked and your speed**. The belt motor measures distance and speed
+reliably, while many walking pads have no step sensor: their "step count" is a guess of their own. Estimated
+values are marked **≈**.
 
 - **Stride model**: 0.415 × height at a normal pace (5 km/h), shorter when walking slower (scales with speed^0.6,
-  in line with gait studies and a real measurement: 195 cm at 2.4 km/h ≈ 0.52 m per step).
-- **Learned stride**: while the treadmill counts steps, Beltline records your real stride per 0.5 km/h speed band.
-  After about 200 steps in a band, estimates at that speed use your own stride. Settings shows what it has learned.
+  in line with gait studies). For 195 cm: 0.47 m at 2 km/h, 0.52 m at 2.4 km/h, 0.81 m at 5 km/h.
+- **Calibrate** (Settings): walk one minute, count your steps, enter the number. Beltline scales your stride to match.
+- Settings → *Steps from* can use the treadmill's own number instead.
 
-Settings → *Steps from* can force either source.
+## Programs
+
+Pick a program in *This walk* and Beltline changes the speed for you, around your current target speed (±1 km/h,
+never above your speed limit). Each has a warm-up and cool-down; choose 20, 30, 45 or 60 minutes.
+
+- **Outdoor walk**: random changes like a real walk (brisk stretches, easy bits, a short stop at a crossing).
+- **Intervals**: 2 min brisk, 2 min easy.
+- **Pyramid**: up in 0.5 km/h steps every few minutes to your top speed, then back down.
+
+The plan is drawn dashed on the live chart, with a marker for where you are and a countdown to the next change.
+Changing speed yourself is fine: the program takes over again at its next step.
 
 ## Apple Health
 
@@ -101,7 +115,8 @@ the treadmill's own display showed. That is enough to fix field offsets for a ne
 | `js/app.js` | UI wiring, history, settings |
 | `js/ble.js` | Bluetooth: pick, connect, auto-reconnect, command queue |
 | `js/drivers/` | One file per protocol (`pitpat.js`, `ftms.js`); `parse()` turns packets into one common shape |
-| `js/session.js` | Walk tracking, step and energy estimates (pure, tested) |
+| `js/session.js` | Walk tracking, step and energy estimates, speed timeline (pure, tested) |
+| `js/programs.js` | Walking programs: outdoor walk, intervals, pyramid (pure, tested) |
 | `js/health.js` | Health export files, iCloud folder access |
 | `js/demo.js` | Simulated treadmill for `?demo` |
 | `manifest.webmanifest`, `sw.js`, `icons/` | Installable app; network-first cache so a reload always gets the latest version |
