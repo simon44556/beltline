@@ -159,3 +159,7 @@ tr.detail td { padding: var(--s3) 0 var(--s4); }
 .axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 12px; margin: 2px 0 var(--s2); }
 .speeds { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s5); font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 14px; }
 .speeds b { color: var(--ink); font-weight: 600; }
+
+.live { grid-column: 1 / -1; }
+.speedchart .plan { fill: none; stroke: var(--ink-3); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.speedchart .now { stroke: var(--ink); stroke-width: 1; vector-effect: non-scaling-stroke; }

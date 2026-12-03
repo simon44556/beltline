@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, timeAtSpeed, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
+import { SessionTracker, estimateSteps, estimateKcal, strideM, StrideCalibration, timeAtSpeed, repairSteps, PAUSE_TIMEOUT_S, STOP_GRACE_S } from '../js/session.js';
 
 function clock() { let t = 1_700_000_000_000; const now = () => t; now.add = (s) => { t += s * 1000; }; return now; }
 const R = (state, kph, distanceM, steps, kcal, elapsedS) => ({ state, kph, distanceM, steps, kcal, elapsedS });
@@ -166,4 +166,41 @@ test('speed changes are recorded: time, distance and steps per speed', () => {
     assert.ok(Math.abs(rows[1].steps - 180) <= 2);
     assert.ok(Math.abs(rows[0].steps + rows[1].steps - s.steps) <= 2);
     assert.ok(s.samples.length < 60, `compact timeline (${s.samples.length} samples)`);
+});
+
+test('noisy step counter: dips and a spike do not inflate steps (Mindtree-HID bug)', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 2.4, 900, 2000, 140, 1800)); // page opened mid-walk at treadmill totals
+    let steps = 2000, d = 900, el = 1800;
+    for (let i = 1; i <= 600; i++) {
+        now.add(1); el += 1; d += 0.667; steps += 1.3;
+        let reported = Math.round(steps);
+        if (i % 25 === 0) reported -= 3;          // one-packet dip
+        if (i === 300) reported += 40000;         // one-packet garbage spike
+        t.update(R('running', 2.4, Math.round(d), reported, 140, el));
+    }
+    const s = t.live({});
+    assert.ok(Math.abs(s.steps - Math.round(2000 + 600 * 1.3)) <= 5, `steps ${s.steps}`);
+    assert.equal(s.durationS, 2400);
+});
+
+test('a new counter level that holds is accepted without adding the jump', () => {
+    const now = clock(), t = new SessionTracker({ now });
+    t.update(R('running', 3, 0, 0, 0, 0));
+    for (let i = 1; i <= 10; i++) { now.add(1); t.update(R('running', 3, i, i * 1.4, 0, i)); }
+    for (let i = 11; i <= 20; i++) { now.add(1); t.update(R('running', 3, i, 50000 + i * 1.4, 0, i)); } // counter jumped and stays
+    const s = t.live({});
+    assert.ok(s.steps < 40, `steps ${s.steps}`);
+});
+
+test('repairs walks inflated by the old counter bug', () => {
+    const saved = { durationS: 1182, distanceM: 750, steps: 46605, avgKph: 2.28, stepsEstimated: false };
+    assert.equal(repairSteps(saved, { heightCm: 195 }), true);
+    assert.ok(saved.steps > 1300 && saved.steps < 1600, `steps ${saved.steps}`);
+    assert.equal(saved.stepsEstimated, true);
+    const ok = { durationS: 1182, distanceM: 750, steps: 1500, avgKph: 2.28 };
+    assert.equal(repairSteps(ok, { heightCm: 195 }), false);
+    const live = { movingS: 1182, distanceM: 750, devSteps: 46605 };
+    assert.equal(repairSteps(live, { heightCm: 195 }), true);
+    assert.ok(live.devSteps < 1600 && live.stepsRepaired);
 });

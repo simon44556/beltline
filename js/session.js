@@ -113,23 +113,42 @@ export class SessionTracker {
 
         const s = this.s, p = this.prev || reading;
         const dt = Math.max(0, (t - s.lastAt) / 1000);
+        // Treadmill counters are noisy: they can dip for one packet, glitch upwards, or restart from zero.
+        // Rules: a drop to below half the previous value is a restart (count from zero); a smaller dip is
+        // ignored (keep the highest value); a rise faster than physically possible is ignored, unless the
+        // new level holds for 3 readings.
+        const dElapsedDev = reading.elapsedS != null && p.elapsedS != null && reading.elapsedS >= p.elapsedS ? reading.elapsedS - p.elapsedS : 0;
+        const span = Math.max(dt, Math.min(dElapsedDev, dt + 3600)) + 2;   // seconds the change may cover
+        const MAX_RATE = { distanceM: 20 / 3.6, steps: 4, kcal: 1, elapsedS: 1.5 };
+        const next = { ...reading };
+        const resets = {};
+        this.glitch ??= {};
         const delta = (k) => {
             const a = p[k], b = reading[k];
-            if (b == null) return 0;
-            if (a == null || b < a - 1) return b;  // counter reset: count from zero
-            return Math.max(0, b - a);             // ignore rounding jitter
+            if (b == null) { next[k] = a; return 0; }
+            if (a == null) return b;
+            if (b < a * 0.5 && a - b > 1) { resets[k] = true; this.glitch[k] = 0; return b; }  // restart
+            if (b <= a) { next[k] = a; return 0; }                                             // dip or same
+            const d = b - a;
+            if (d > MAX_RATE[k] * span + (k === 'elapsedS' ? 5 : 2)) {
+                this.glitch[k] = (this.glitch[k] || 0) + 1;
+                if (this.glitch[k] < 3) { next[k] = a; return 0; }                             // implausible jump
+                this.glitch[k] = 0; resets[k] = true; return 0;                                // new level holds: rebase
+            }
+            this.glitch[k] = 0;
+            return d;
         };
+        const dElapsed = delta('elapsedS');
         const dM = delta('distanceM'), dSteps = delta('steps');
-        const reset = (k) => p[k] != null && reading[k] != null && reading[k] < p[k] - 1;
         s.distanceM += dM;
         s.devSteps += dSteps;
         s.devKcal += delta('kcal');
         // Estimated steps at the speed actually walked (stride depends on speed).
         const kph = reading.kph || p.kph || 0;
         s.estSteps = (s.estSteps || 0) + (dM > 0 ? dM / strideFor(kph, profile, this.calib) : 0);
-        if (this.calib && !reset('steps') && !reset('distanceM')) this.calib.add(kph, dM, dSteps);
+        if (this.calib && !resets.steps && !resets.distanceM) this.calib.add(kph, dM, dSteps);
         if (reading.state === 'running') {
-            s.movingS += reading.elapsedS != null && p.elapsedS != null ? delta('elapsedS') : dt;
+            s.movingS += reading.elapsedS != null && p.elapsedS != null ? dElapsed : dt;
             s.estKcal += estimateKcal(reading.kph, dt, profile.weightKg);
             s.pausedAt = null;
             s.stoppedAt = null;
@@ -138,7 +157,7 @@ export class SessionTracker {
             s.pausedAt = t;                    // paused or stopped: the clock stops here
         }
         s.lastAt = t;
-        this.prev = reading;
+        this.prev = next;
 
         const stopped = reading.state === 'stopped' || reading.state === 'idle';
         if (stopped && this.endRequested) return this.finish();
@@ -211,6 +230,29 @@ export function timeAtSpeed(walk) {
     return [...by.values()].sort((a, b) => a.kph - b.kph);
 }
 
+export const MAX_STEPS_PER_S = 3.5;
+
+/**
+ * Undo step counts inflated by the old counter bug: more than 3.5 steps per second of walking is not
+ * possible, so steps are rebuilt from distance and speed. Works on a saved walk or on a live accumulator.
+ * Returns true when something was repaired.
+ */
+export function repairSteps(x, profile = {}) {
+    if (x.devSteps != null) { // live accumulator
+        const secs = Math.max(1, x.movingS || 0);
+        if (x.devSteps <= MAX_STEPS_PER_S * secs + 20) return false;
+        const avg = x.distanceM / secs * 3.6;
+        x.devSteps = estimateSteps(x.distanceM, profile.heightCm, avg || REF_KPH);
+        x.stepsRepaired = true;
+        return true;
+    }
+    const secs = Math.max(1, x.durationS || 0);
+    if (!(x.steps > MAX_STEPS_PER_S * secs + 20)) return false;
+    x.steps = estimateSteps(x.distanceM, profile.heightCm, x.avgKph || REF_KPH);
+    x.stepsEstimated = true;
+    return true;
+}
+
 function summarize(s, endAt, profile) {
     const mode = profile.stepSource || 'auto';
     // Older saved walks have no estSteps: fall back to distance at normal pace.
@@ -224,7 +266,7 @@ function summarize(s, endAt, profile) {
         durationS,
         distanceM: Math.round(s.distanceM),
         steps: useDevice ? s.devSteps : est,
-        stepsEstimated: !useDevice,
+        stepsEstimated: !useDevice || !!s.stepsRepaired,
         kcal: Math.round(s.devKcal > 0 ? s.devKcal : s.estKcal),
         kcalEstimated: !(s.devKcal > 0),
         avgKph: durationS > 0 ? +(s.distanceM / durationS * 3.6).toFixed(2) : 0,

@@ -1,7 +1,7 @@
 // Beltline UI: wires Bluetooth, session tracking, history and Apple Health export to the page.
 import { drivers } from './drivers/index.js';
 import { Treadmill, hex } from './ble.js';
-import { SessionTracker, StrideCalibration, strideM, timeAtSpeed, STOP_GRACE_S } from './session.js';
+import { SessionTracker, StrideCalibration, strideM, timeAtSpeed, repairSteps, STOP_GRACE_S } from './session.js';
 import * as health from './health.js';
 
 const $ = (id) => document.getElementById(id);
@@ -18,6 +18,8 @@ let target = store.get('beltline.target', 2.0);
 let lastUserSpeedAt = 0;
 let dropTimer = null;
 const packets = [];
+let openWalk = null; // id of the walk whose detail is shown
+let program = null;  // running program: { plan: [[t, kph]], ... }
 
 const tm = new Treadmill(drivers, { profile: () => profile });
 const tracker = new SessionTracker();
@@ -311,6 +313,49 @@ function render() {
     $('today').textContent = todays.length ? `Today: ${nf.format(steps)} steps · ${km.toFixed(2)} km · ${todays.length} walk${todays.length > 1 ? 's' : ''}` : '';
 }
 
+/**
+ * Speed chart. pts: walk timeline [[t, kph, ...]]; plan: optional program [[t, kph]] drawn dashed;
+ * the chart spans the longer of the two. Speed holds until the next point (step line).
+ */
+function speedChart(pts, { plan = null, height = 90 } = {}) {
+    const W = 600, H = height, NS = 'http://www.w3.org/2000/svg';
+    const tNow = pts.length ? pts[pts.length - 1][0] : 0;
+    const tMax = Math.max(60, tNow, plan?.length ? plan[plan.length - 1][0] : 0);
+    const vMax = Math.max(range().max, ...pts.map((p) => p[1]), ...(plan || []).map((p) => p[1]));
+    const x = (t) => (t / tMax) * W, y = (v) => H - (v / vMax) * (H - 6) - 3;
+    const stepPath = (list) => {
+        if (!list.length) return '';
+        let d = `M${x(list[0][0]).toFixed(1)} ${y(list[0][1]).toFixed(1)}`;
+        for (let i = 1; i < list.length; i++) d += ` H${x(list[i][0]).toFixed(1)} V${y(list[i][1]).toFixed(1)}`;
+        return d;
+    };
+    const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'speedchart', role: 'img', 'aria-label': 'Speed over the walk' });
+    svg.style.height = `${H}px`;
+    for (const v of [2, 4, 6].filter((v) => v <= vMax)) svg.append(el('line', { x1: 0, x2: W, y1: y(v), y2: y(v), class: 'grid' }));
+    if (plan?.length) svg.append(el('path', { d: stepPath(plan), class: 'plan' }));
+    if (pts.length) svg.append(el('path', { d: stepPath(pts.length === 1 ? [pts[0], [tNow + 1, pts[0][1]]] : pts), class: 'line' }));
+    if (plan?.length && tNow < tMax) svg.append(el('line', { x1: x(tNow), x2: x(tNow), y1: 0, y2: H, class: 'now' }));
+
+    const axis = document.createElement('div');
+    axis.className = 'axis';
+    const span = (t) => Object.assign(document.createElement('span'), { textContent: t });
+    axis.append(span('0:00'), span(`${vMax.toFixed(0)} km/h max`), span(fmtTime(tMax)));
+    const wrap = document.createElement('div');
+    wrap.append(svg, axis);
+    return wrap;
+}
+
+// Live chart of the walk in progress (and the program plan, if one runs).
+function renderLiveChart() {
+    const live = tracker.live(profile);
+    const box = $('liveChart');
+    const plan = program?.plan || null;
+    if (!live && !plan) { box.replaceChildren(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Your speed over this walk shows here once the belt starts.' })); return; }
+    box.replaceChildren(speedChart(live?.samples || [], { plan, height: 110 }));
+}
+
 // Detail row: speed over time and time spent at each speed.
 function walkDetail(s) {
     const tr = document.createElement('tr');
@@ -321,31 +366,7 @@ function walkDetail(s) {
     const pts = s.samples || [];
     if (pts.length < 2) { td.textContent = 'No speed timeline for this walk (recorded from version 2026-12-03 on).'; return tr; }
 
-    const W = 600, H = 90, tMax = Math.max(1, pts[pts.length - 1][0]);
-    const vMax = Math.max(range().max, ...pts.map((p) => p[1])), vMin = 0;
-    const x = (t) => (t / tMax) * W, y = (v) => H - ((v - vMin) / (vMax - vMin)) * (H - 6) - 3;
-    let d = `M0 ${y(pts[0][1])}`;
-    for (let i = 1; i < pts.length; i++) d += ` H${x(pts[i][0]).toFixed(1)} V${y(pts[i][1]).toFixed(1)}`; // speed holds until the next point
-    const NS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.setAttribute('preserveAspectRatio', 'none');
-    svg.setAttribute('class', 'speedchart');
-    svg.setAttribute('role', 'img');
-    svg.setAttribute('aria-label', 'Speed over the walk');
-    for (const v of [2, 4, 6].filter((v) => v <= vMax)) {
-        const g = document.createElementNS(NS, 'line');
-        Object.entries({ x1: 0, x2: W, y1: y(v), y2: y(v), class: 'grid' }).forEach(([k, val]) => g.setAttribute(k, val));
-        svg.append(g);
-    }
-    const path = document.createElementNS(NS, 'path');
-    path.setAttribute('d', d);
-    path.setAttribute('class', 'line');
-    svg.append(path);
-
-    const axis = document.createElement('div');
-    axis.className = 'axis';
-    axis.append(Object.assign(document.createElement('span'), { textContent: `0:00` }), Object.assign(document.createElement('span'), { textContent: fmtTime(tMax) }));
+    const chart = speedChart(pts);
 
     const list = document.createElement('div');
     list.className = 'speeds';
@@ -359,13 +380,12 @@ function walkDetail(s) {
             ` ${fmtTime(r.seconds)} · ${(r.distanceM / 1000).toFixed(2)} km · ${s.stepsEstimated ? '≈' : ''}${nf.format(Math.round(r.steps))} steps`);
         list.append(row);
     }
-    td.append(svg, axis, list);
+    td.append(chart, list);
     return tr;
 }
 
 function est() { const s = document.createElement('span'); s.className = 'est'; s.title = 'Estimated from distance and your height'; s.textContent = '≈'; return s; }
 
-let openWalk = null; // id of the walk whose detail is shown
 
 function renderHistory() {
     const body = $('historyBody');
@@ -407,6 +427,7 @@ function renderHistory() {
         if (openWalk === s.id) body.append(walkDetail(s));
     }
     $('syncBtn').hidden = !sessions.some((s) => !s.synced && !s.inProgress);
+    renderLiveChart();
     render();
 }
 
@@ -436,6 +457,18 @@ function notice(msg) {
 }
 
 // ---------- start ----------
+// Repair walks inflated by the old step-counter bug (counter dips were counted as restarts).
+{
+    let fixed = 0;
+    if (tracker.s && repairSteps(tracker.s, profile)) fixed++;
+    for (const x of sessions) if (!x.inProgress && repairSteps(x, profile)) fixed++;
+    if (fixed) {
+        store.set('beltline.live', tracker.toJSON());
+        if (tracker.active) saveLive();
+        store.set('beltline.sessions', sessions);
+        setTimeout(() => notice(`Fixed the step count of ${fixed} walk${fixed > 1 ? 's' : ''} (treadmill counter glitch). Steps rebuilt from distance and speed, marked ≈.`), 500);
+    }
+}
 // A walk left open by a closed/reloaded page and too old to continue: save it now (after setup, so render works).
 if (tracker.active && Date.now() - tracker.s.lastAt > STOP_GRACE_S * 1000) walkStep(() => tracker.finish(profile));
 // A record left "in progress" that the tracker no longer knows (lost state): keep it as a finished walk.
