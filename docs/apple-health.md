@@ -82,8 +82,10 @@ Health → **Steps** → scroll down → **Data Sources & Access** → **Edit** 
 
 ## 4. iPhone: run it automatically
 
-Shortcuts → **Automation** → **+** → **Time of Day** → 21:00, Daily → **Run Immediately** →
-action **Run Shortcut: Beltline Health Sync**.
+Shortcuts → **Automation** → **+** → **Time of Day** → 21:00, Repeat **Every Day**. Keep **Automation** on and
+**Notify** off, so it runs without asking. Then add an action below the trigger: search **Run Shortcut** (searching
+for your shortcut's name does not find it), add it, tap its **Shortcut** field and choose **Beltline Health Sync**.
+Leave **Input** empty.
 
 ## Notes
 
