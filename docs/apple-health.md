@@ -10,14 +10,20 @@ walk ends → Beltline writes walk-20261203-090507.json → iCloud Drive/Beltlin
                 iPhone Shortcut: steps, distance, active energy → Health → move file to Beltline/imported
 ```
 
-## 1. Mac: choose the folder (once)
+Setup takes about 10 minutes, once. Tested on iOS 26 with a DeerRun pad.
 
-1. In Finder, create **iCloud Drive › Beltline**, and inside it a folder **imported**.
-2. Beltline → **Settings → Apple Health → Choose iCloud folder** → pick **Beltline** (not iCloud Drive itself:
+## 1. Mac: choose the folder
+
+1. In Finder, create a folder in iCloud Drive, for example **iCloud Drive › Beltline** (any name works), and inside
+   it a folder **imported**.
+2. Beltline → **Settings → Apple Health → Choose iCloud folder** → pick that folder (not iCloud Drive itself:
    Chrome refuses the top level). Allow Chrome to edit files when it asks.
-3. Walks that were waiting are written right away; their Health column changes to **Synced**.
+3. Walks that were waiting are written right away.
 
-After a Chrome restart, Chrome may ask again before writing: click **Sync to Health** above the walks list.
+The **Health** column in the walks list shows **Synced** once a walk's file is in the folder. That means *written
+for the iPhone*, not yet *in Health*: the walk reaches Health when the Shortcut runs. After a Chrome restart, Chrome
+may ask again before writing: click **Sync to Health** above the walks list.
+
 Each file looks like:
 
 ```json
@@ -26,37 +32,66 @@ Each file looks like:
   "duration_min": 30, "steps": 2400, "distance_km": 1.834, "active_kcal": 61, "steps_estimated": true }
 ```
 
-## 2. iPhone: build the Shortcut (once, ~5 minutes)
+## 2. iPhone: build the Shortcut
 
-Shortcuts app → **+** → name it **Beltline to Health**. Add these actions in order:
+Shortcuts app → **+** → name it **Beltline Health Sync**. Search for each action at the bottom and tap it to add it.
 
-1. **Folder**: choose iCloud Drive › Beltline.
-2. **Get Contents of Folder** (input: Folder).
-3. **Filter Files**: where *File Extension* is `json`.
-4. **Repeat with Each** item in Files:
-   1. **Get Dictionary from Input** (input: Repeat Item).
-   2. **Get Dictionary Value**: key `start` → **Get Dates from Input** (call the result *Start*).
-   3. **Get Dictionary Value**: key `steps` → **Log Health Sample**: Type *Steps*, Value = Dictionary Value, Date = *Start*.
-   4. **Get Dictionary Value**: key `distance_km` → **Log Health Sample**: Type *Walking + Running Distance*, Unit *km*, Date = *Start*.
-   5. **Get Dictionary Value**: key `active_kcal` → **Log Health Sample**: Type *Active Energy*, Unit *kcal*, Date = *Start*.
-   6. **Move File**: Repeat Item to iCloud Drive › Beltline › imported (turn off *Replace*).
-5. End Repeat.
+**Actions inside a loop:** a new action is always added at the very end. Actions in step 3 below belong *between*
+**Repeat** and **End Repeat**: hold the new action and drag it up there (it shows indented).
 
-Run it once by hand: iOS asks for permission to write Steps, Distance and Active Energy to Health. Allow all three.
-If your version of **Log Health Sample** shows an **End Date** field (tap *Show More*), set it from key `end` the
-same way: Health then spreads the steps over the walk instead of putting them at its start time.
+**Picking a value:** tap a blue field → **Select Variable** → tap the bubble of the action you mean. Shortcuts
+often fills in the previous action's result on its own; check every field against the list below.
 
-## 3. iPhone: run it automatically
+1. **Get Contents of Folder** → tap the folder field and choose your Beltline folder.
+2. **Filter Files**: Filter *Folder Contents* where *File Extension* **is** `json`.
+3. **Repeat with Each** item in *Files*. Inside the loop, in this order:
+   1. **Get Dictionary from** *Repeat Item*.
+   2. **Get Dictionary Value**: Get *Value* for `start` in **Dictionary**.
+   3. **Get Dates from** *Dictionary Value*.
+   4. **Get Dictionary Value**: `steps` in **Dictionary**.
+   5. **Log Health Sample**: Type **Steps**, Value = *Dictionary Value* (from 4), Date = **Dates**.
+   6. **Get Dictionary Value**: `distance_km` in **Dictionary**.
+   7. **Log Health Sample**: Type **Walking + Running Distance**, Value = *Dictionary Value* (from 6), unit **km**,
+      Date = **Dates**.
+   8. **Get Dictionary Value**: `active_kcal` in **Dictionary**.
+   9. **Log Health Sample**: Type **Active Energy**, Value = *Dictionary Value* (from 8), unit **kcal**,
+      Date = **Dates**.
+   10. **Move** *Repeat Item* to your folder's **imported** subfolder. Tap **>** and keep **Replace** off.
+4. **End Repeat** (added with the Repeat).
+
+Common mistakes:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| A "Get Value" says *in Dictionary Value* | Shortcuts chained it to the previous result | Tap it → Clear → Select Variable → **Dictionary** (from "Get dictionary from") |
+| "Choose an Item" pops up listing your walks | **Move** gets all files at once (*Files* or *Repeat Results*) | Move belongs inside the loop and moves **Repeat Item** |
+| Shortcut fails on days without walks | Move is after End Repeat | Put it inside the loop: with no files the loop simply does nothing |
+
+Run it once with ▶: iOS asks to write Steps, Distance and Active Energy to Health. Allow all three.
+Afterwards the files are in **imported** and Health → Steps → **Show All Data** lists the walks with the
+Shortcuts icon.
+
+## 3. Health: let the walks count
+
+Health does not add up steps from different sources; where they overlap in time it counts the source ranked
+highest. The iPhone ranks first by default, so the walks are stored but the day total ignores them.
+
+Health → **Steps** → scroll down → **Data Sources & Access** → **Edit** → drag **Shortcuts** above **iPhone**
+(and above Apple Watch, if you have one) → **Done**. Do the same for **Walking + Running Distance** and
+**Active Energy**.
+
+## 4. iPhone: run it automatically
 
 Shortcuts → **Automation** → **+** → **Time of Day** → 21:00, Daily → **Run Immediately** →
-action **Run Shortcut: Beltline to Health**.
+action **Run Shortcut: Beltline Health Sync**.
 
 ## Notes
 
 - Files move to `imported` after logging, so a walk is never logged twice. To redo one, move its file back.
-- Steps marked ≈ in Beltline are estimated from distance and your height (Settings), because some
-  treadmills report no steps. Set your height for a better estimate.
-- If you walk with your iPhone or Watch on you, they count steps too. Health does not simply add the two
-  sources together, but logging a walk on top of that can still overcount. On those days, delete that walk's file
-  before the Shortcut runs, or skip the automation.
-- Not tested end to end yet: the Shortcut steps above follow Apple's Shortcuts actions, but have not been run on a phone.
+  Don't run the Shortcut a second time while files that are already logged are still in the folder.
+- Each walk is logged at its start time, as one sample. On iOS 26 **Log Health Sample** has no end date for steps,
+  so Health shows the whole walk at that minute.
+- Steps marked ≈ in Beltline are estimated from distance and your height (Settings), because these treadmills
+  count no real steps. Set your height, or calibrate in Settings, for a better estimate.
+- If your phone was in your pocket during a walk, both sources counted those steps. With Shortcuts ranked first,
+  Health uses the walk where they overlap.
