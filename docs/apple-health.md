@@ -10,7 +10,7 @@ walk ends → Beltline writes walk-20261203-090507.json → iCloud Drive/Beltlin
                 iPhone Shortcut: steps, distance, active energy → Health → move file to Beltline/imported
 ```
 
-Setup takes about 10 minutes, once. Tested on iOS 26 with a DeerRun pad.
+Setup takes about 10 minutes, once. Tested on an iPhone with a DeerRun pad.
 
 ## 1. Mac: choose the folder
 
@@ -89,7 +89,7 @@ action **Run Shortcut: Beltline Health Sync**.
 
 - Files move to `imported` after logging, so a walk is never logged twice. To redo one, move its file back.
   Don't run the Shortcut a second time while files that are already logged are still in the folder.
-- Each walk is logged at its start time, as one sample. On iOS 26 **Log Health Sample** has no end date for steps,
+- Each walk is logged at its start time, as one sample. **Log Health Sample** may have no end date for steps,
   so Health shows the whole walk at that minute.
 - Steps marked ≈ in Beltline are estimated from distance and your height (Settings), because these treadmills
   count no real steps. Set your height, or calibrate in Settings, for a better estimate.
